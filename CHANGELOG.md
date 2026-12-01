@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-01
+
+### Security
+- Updated `golang.org/x/net`, `golang.org/x/text`, `google.golang.org/grpc`, and
+  OpenTelemetry dependencies. `govulncheck` now reports no reachable
+  vulnerabilities, down from 11 findings.
+- Upgraded `golangci-lint` to v2.15.0 so lint supports the updated dependency
+  graph while preserving Go 1.26 compatibility.
+
 ## [0.5.0] - 2026-07-08
 
 ### Added
@@ -189,7 +198,8 @@ All notable changes to this project are documented here. Format follows
 - Helm chart, published to GHCR as an OCI artifact.
 - Multi-arch container image (linux/amd64, linux/arm64) on GHCR.
 
-[Unreleased]: https://github.com/sarataha/warmrunners/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/sarataha/warmrunners/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/sarataha/warmrunners/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/sarataha/warmrunners/compare/v0.4.0...v0.5.0
 [0.3.0]: https://github.com/sarataha/warmrunners/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/sarataha/warmrunners/compare/v0.2.0...v0.2.1
