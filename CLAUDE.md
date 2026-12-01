@@ -20,7 +20,7 @@ zencargo-specific; never hardcode service names, labels, or schedules in code.
 
 **Version policy (hard rule):** pin every dependency, tool, base image, and GitHub Action to the
 **latest stable**; justify exceptions in the commit message. Standing exception: the `go` directive
-tracks the newest version the *whole* toolchain supports (currently 1.26 — golangci-lint v2.12.2 is built with go1.26), not
+tracks the newest version the *whole* toolchain supports (currently 1.26 and golangci-lint v2.15.0), not
 bleeding-edge — it's a compatibility floor, not "use newest".
 
 ## Commands
