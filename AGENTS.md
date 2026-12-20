@@ -31,16 +31,17 @@ runners warm. Start with the package relevant to the change.
   Preserve the last known applied floor when a read fails.
 - Keep the reconciler independent of concrete backends. Preserve
   `adapter.Adapter`, `scheduler.Scheduler` and `demand.Source`. Amend the
-  relevant [design spec](docs/superpowers/specs/) before changing these
+  relevant [design document](docs/architecture.md) before changing these
   contracts or renaming public types such as `Decision`, `Snapshot` or `Ref`.
 
 ## Develop and verify
 
-1. Start with the current code and tests. Consult the relevant spec when
-   you need design rationale. The [old plans](docs/superpowers/plans/) are
-   historical records. Their task lists, tool requirements and dependency
-   versions can be obsolete. Keep edits focused, follow the package layout
-   and use generic examples without organization-specific names or schedules.
+1. Start with the code and tests. Use the [architecture guide](docs/architecture.md)
+   to find the relevant design. For substantial changes, agree on behavior,
+   trade-offs and verification first. Update the feature document under
+   `docs/design/` to reflect what ships. Keep implementation checklists
+   local in the ignored `docs/superpowers/plans/` directory or track shared
+   tasks in an issue. Use generic examples and keep edits focused.
 2. For behavior changes, write and run a failing regression test first.
    Implement the smallest fix, run it again, then refactor. Use `httptest`
    for GitHub, `client/fake` for unit tests and `envtest` for API server behavior.
@@ -72,7 +73,5 @@ spanning components. In the PR, summarize the behavior change, list checks
 and report any validation that remains outstanding.
 
 For a code release, exercise the change in a fresh kind cluster against the
-live test repository before signing a version tag. The
-[webhook live test](test/e2e/webhook_livetest.sh) documents the required
-credentials and triggers a real workflow. Pushing a version tag starts
+live test repository before signing a version tag. Pushing a version tag starts
 the [release workflow](.github/workflows/release.yml).

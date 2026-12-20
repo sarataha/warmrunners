@@ -80,7 +80,7 @@ func TestIsBotActor(t *testing.T) {
 }
 
 func TestBuiltinDenylistShape(t *testing.T) {
-	// Spec §3.5 enumerates the seven builtin entries. Catching a typo or an
+	// Pin the built-in entries. Catching a typo or an
 	// accidental removal here is cheaper than tracking it down via a missed
 	// bot filter in a manual kind run.
 	want := []string{
