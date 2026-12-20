@@ -1,10 +1,8 @@
 # warmrunners metrics
 
-All metrics are exposed on the controller's `:8080/metrics` endpoint in
-Prometheus text format. The endpoint requires the kube-rbac-proxy auth
-flow when `--metrics-secure=true` (the default); use a ServiceMonitor or
-scrape the endpoint via a ServiceAccount with `nonResourceURL /metrics`
-access.
+The Helm deployment serves Prometheus metrics at `https://<service>:8443/metrics`.
+With `--metrics-secure=true` (the default), use a ServiceMonitor or a
+ServiceAccount authorized to read the non-resource URL `/metrics`.
 
 ## Core (v0.1.0)
 
