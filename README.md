@@ -20,21 +20,12 @@ signals; the strongest wins.
 * **Predictor**: reads each active `workflow_run`'s YAML at `head_sha` and pre-warms downstream pools while upstream jobs are still running. The only GHA autoscaler that does this; reactive ones see `needs:`-blocked jobs only after upstream completes.
 * **Activity**: while the repo has non-bot CI activity in the last 15 min, the floor matches the matrix fanout of the triggered workflows. Quiet repo, floor drops to 0.
 
-The activity signal is fed by REST polling by default. Point a policy at a
-`GitHubApp` CR to switch it to a webhook receiver — floor bumps within ~1s of
-push, instead of waiting for the next poll. See
-[`docs/webhook.md`](docs/webhook.md).
-
-### What that saves
-
-For a repo running self-hosted runners with `minRunners: 0`, first-CI wait is
-`poll gap + runner boot`. Poll gap is up to `pollInterval` (30s default);
-runner boot is 15–30s. Webhook mode cuts the poll gap to ~1s, so the first
-push in a quiet period drops from **~45–60 s to ~16–31 s**. Every subsequent
-push inside the rolling activity window (default 10 min) hits an already-idle
-runner and starts in ~2 s. Across a busy dev session that adds up: ~15–30 s
-per push saved on average, and the "wait, why is CI slow?" moment on the
-first commit largely goes away.
+By default, the controller checks GitHub every 30 seconds. With a
+[`GitHubApp`](docs/webhook.md), pushes and queued jobs request an immediate
+reconciliation of matching policies. This can save up to one polling interval.
+Actual startup time depends on GitHub delivery, API response times and runner
+boot time. A push alone supplies no runner labels, so a cold pool may still
+wait for workflow data or a queued job.
 
 Decreases are rate-limited by a cooldown. The controller never deletes runners.
 
@@ -57,7 +48,7 @@ live in [`docs/installation.md`](docs/installation.md).
 * **ARC**: patches `AutoscalingRunnerSet.spec.minRunners`.
 * **GARM**: patches `Pool.spec.minIdleRunners`.
 
-Prometheus metrics are exposed at `:8080/metrics`. See [`docs/metrics.md`](docs/metrics.md)
+Helm serves authenticated Prometheus metrics over HTTPS on port 8443 at `/metrics`. See [`docs/metrics.md`](docs/metrics.md)
 for the full list.
 
 ## Security

@@ -87,10 +87,11 @@ var _ = Describe("WarmRunnerPolicy Controller", func() {
 		It("should successfully reconcile the resource", func() {
 			By("Reconciling the created resource")
 			controllerReconciler := &WarmRunnerPolicyReconciler{
-				Client:    k8sClient,
-				Scheme:    k8sClient.Scheme(),
-				Scheduler: scheduler.NewHeuristic(),
-				Demand:    stubDemand{}, // avoids real GitHub calls in envtest
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
+				Scheduler:   scheduler.NewHeuristic(),
+				AdapterFunc: envtestAdapter,
+				Demand:      stubDemand{}, // avoids real GitHub calls in envtest
 			}
 
 			_, err := controllerReconciler.Reconcile(ctx, reconcile.Request{

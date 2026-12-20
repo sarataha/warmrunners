@@ -92,10 +92,11 @@ var _ = Describe("WarmRunnerPolicy full-loop integration", func() {
 		It("sets status.DesiredFloor to floor.Min when queue is empty", func() {
 			By("reconciling with a real GitHubRESTPoller pointed at the stub")
 			reconciler := &WarmRunnerPolicyReconciler{
-				Client:    k8sClient,
-				Scheme:    k8sClient.Scheme(),
-				Scheduler: scheduler.NewHeuristic(),
-				Demand:    demand.NewGitHubRESTPoller(srv.URL, ""),
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
+				Scheduler:   scheduler.NewHeuristic(),
+				AdapterFunc: envtestAdapter,
+				Demand:      demand.NewGitHubRESTPoller(srv.URL, ""),
 			}
 
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{

@@ -112,9 +112,10 @@ spec:
         name: livetest-runners
         namespace: arc-runners
   floor: {min: 0, max: 5}
-  queueRule: {pollInterval: 30s}
+  queueRule: {pollInterval: 5m, cooldown: 10s}
+  activity: {enabled: true, windowSeconds: 180}
   githubAppRef: {name: warmrunners-app}
-  activeWindowSeconds: 300
+  activeWindowSeconds: 60
 YAML
 }
 
@@ -125,23 +126,25 @@ trigger_workflow() {
 
 wait_for_signal() {
   echo "waiting for lastEventSource=webhook…"
-  retry 30 1 "[[ \"\$(kubectl -n $NAMESPACE get wrp livetest -o jsonpath='{.status.lastEventSource}')\" == 'webhook' ]]"
+  retry 15 1 "[[ \"\$(kubectl -n $NAMESPACE get wrp livetest -o jsonpath='{.status.lastEventSource}')\" == 'webhook' ]]"
   echo "waiting for activeUntil non-empty…"
   retry 15 1 "[[ -n \"\$(kubectl -n $NAMESPACE get wrp livetest -o jsonpath='{.status.activeUntil}')\" ]]"
   echo "waiting for minRunners > 0 on livetest-runners…"
-  retry 30 1 "[[ \"\$(kubectl -n arc-runners get autoscalingrunnerset livetest-runners -o jsonpath='{.spec.minRunners}')\" != '0' ]]"
+  retry 15 1 "[[ \"\$(kubectl -n arc-runners get autoscalingrunnerset livetest-runners -o jsonpath='{.spec.minRunners}')\" -gt 0 ]]"
 }
 
 test_poll_fallback() {
   echo "breaking tunnel: patching GitHubApp to unreachable URL…"
   kubectl patch githubapp warmrunners-app --type=merge \
     -p '{"spec":{"ingress":{"mode":"tunnel","tunnel":{"relayURL":"https://smee.io/does-not-exist-000000"}}}}'
+  kubectl -n "$NAMESPACE" patch wrp livetest --type=merge \
+    -p '{"spec":{"queueRule":{"pollInterval":"15s"}}}'
   echo "waiting for lastEventSource to fall back to poll…"
-  retry 120 5 "[[ \"\$(kubectl -n $NAMESPACE get wrp livetest -o jsonpath='{.status.lastEventSource}')\" == 'poll' ]]"
+  retry 150 5 "[[ \"\$(kubectl -n $NAMESPACE get wrp livetest -o jsonpath='{.status.lastEventSource}')\" == 'poll' ]]"
 }
 
 test_expiry_drop() {
-  echo "waiting past activeWindow (300s) for floor to drop back to 0…"
+  echo "waiting past REST fallback window (180s) for floor to drop back to 0…"
   retry 360 10 "[[ \"\$(kubectl -n arc-runners get autoscalingrunnerset livetest-runners -o jsonpath='{.spec.minRunners}')\" == '0' ]]"
 }
 
@@ -168,8 +171,14 @@ main() {
   # Give the tunnel a moment to connect before triggering the workflow.
   sleep 10
 
+  local started=$SECONDS
   trigger_workflow
   wait_for_signal
+  echo "workflow dispatch to observed floor increase took $((SECONDS - started))s"
+  if (( SECONDS - started >= 30 )); then
+    echo "floor increase exceeded the 30s live-test budget" >&2
+    return 1
+  fi
   test_poll_fallback
   test_expiry_drop
 

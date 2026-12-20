@@ -6,6 +6,16 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+- Helm now installs both CRDs, the full policy schema and GitHubApp permissions.
+- Push and queued-job deliveries wake matching policies. Activity respects
+  disabled policies, expires historical jobs and falls back to REST when
+  webhook labels do not match. Omitted poll intervals default to 5 minutes
+  with a GitHub App and 30 seconds otherwise.
+- GitHub can authenticate webhook deliveries with the App secret while
+  metrics retain Kubernetes authentication.
+- Failed backend floor or maximum reads stop writes and trigger a retry.
+
 ## [0.5.1] - 2026-12-01
 
 ### Security

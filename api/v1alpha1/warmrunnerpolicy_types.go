@@ -102,8 +102,9 @@ type ScheduleWindow struct {
 }
 
 type QueueRule struct {
-	// +kubebuilder:default="30s"
-	PollInterval metav1.Duration `json:"pollInterval"`
+	// PollInterval defaults to 30s, or 5m with githubAppRef.
+	// +optional
+	PollInterval metav1.Duration `json:"pollInterval,omitempty"`
 	// +kubebuilder:default="2m"
 	Cooldown metav1.Duration `json:"cooldown"`
 }

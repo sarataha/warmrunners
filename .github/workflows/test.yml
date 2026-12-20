@@ -43,6 +43,9 @@ jobs:
           go mod tidy
           make test
 
+      - name: Verify rendered chart against generated manifests
+        run: bash hack/check-chart.sh
+
       - name: govulncheck
         run: |
           # v1.4.0 panics on Go 1.25 generics (x/tools v0.46.0 ForEachElement bug);
