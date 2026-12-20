@@ -4,9 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 chart=dist/chart
 helm lint "$chart"
+
+compare_section() {
+  local key=$1 manifest=$2 template=$3 expected actual
+  # Command substitution removes trailing newlines, which vary by Helm version.
+  expected=$(sed -n "/^${key}:/,\$p" "$manifest")
+  actual=$(helm template check "$chart" --show-only "$template" | sed -n "/^${key}:/,\$p")
+  [[ -n "$expected" ]] || { echo "Missing $key in $manifest" >&2; return 1; }
+  diff -u <(printf '%s\n' "$expected") <(printf '%s\n' "$actual")
+}
+
 for crd in config/crd/bases/*.yaml; do
-  diff -u <(sed -n '/^spec:/,$p' "$crd") \
-    <(helm template check "$chart" --show-only "templates/crd/${crd##*/}" | sed -n '/^spec:/,$p')
+  compare_section spec "$crd" "templates/crd/${crd##*/}"
 done
-diff -u <(sed -n '/^rules:/,$p' config/rbac/role.yaml) \
-  <(helm template check "$chart" --show-only templates/rbac/role.yaml | sed -n '/^rules:/,$p')
+compare_section rules config/rbac/role.yaml templates/rbac/role.yaml
