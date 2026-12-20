@@ -283,9 +283,9 @@ type stubEventFeed struct {
 	lastEvent time.Time
 }
 
-func (s *stubEventFeed) RecordPush(_, _ string)         {}
-func (s *stubEventFeed) RecordJob(_ string, _ []string) {}
-func (s *stubEventFeed) Snapshot(_ string) (map[string]int, time.Time) {
+func (s *stubEventFeed) RecordPush(_, _ string)                           {}
+func (s *stubEventFeed) RecordJob(_ string, _ []string, _ int64, _ int64) {}
+func (s *stubEventFeed) Snapshot(_ string, _ time.Duration) (map[string]int, time.Time) {
 	return s.per, s.lastEvent
 }
 
@@ -487,5 +487,58 @@ func TestReconcile_AllThreeSignals_MaxWins(t *testing.T) {
 	}
 	if got.Status.ActivityFloor != 7 {
 		t.Fatalf("ActivityFloor = %d, want 7", got.Status.ActivityFloor)
+	}
+}
+
+func TestWebhookActivityGuards(t *testing.T) {
+	pol := newPolicy()
+	pol.Spec.GitHubAppRef = &v1alpha1.LocalObjectRef{Name: "app"}
+	pol.Spec.GitHub.Labels = []string{"linux"}
+	poll := &stubActivity{sample: activity.Sample{PerLabelSet: map[string]int{"linux": 4}}}
+	feed := &stubEventFeed{per: map[string]int{"windows": 5}, lastEvent: time.Now()}
+	got := reconcileOnceWithFeed(t, pol, feed, poll)
+	if got.Status.ActivityFloor != 4 || got.Status.LastEventSource != "poll" {
+		t.Errorf("unmatched webhook suppressed poll: %+v", got.Status)
+	}
+	pol.Spec.Activity = &v1alpha1.ActivityConfig{Enabled: false}
+	feed.per = map[string]int{"linux": 3}
+	pol.Status.ActiveUntil = &metav1.Time{Time: time.Now().Add(time.Minute)}
+	pol.Status.LastEventSource = "webhook"
+	got = reconcileOnceWithFeed(t, pol, feed, poll)
+	if got.Status.ActivityFloor != 0 || got.Status.ActiveUntil != nil || got.Status.LastEventSource != "" {
+		t.Errorf("disabled activity retained webhook: %+v", got.Status)
+	}
+}
+
+func TestPollDefaults(t *testing.T) {
+	r := &WarmRunnerPolicyReconciler{}
+	p := newPolicy()
+	p.Spec.QueueRule.PollInterval.Duration = 0
+	if r.effectivePollInterval(p) != 30*time.Second {
+		t.Error("missing REST default")
+	}
+	p.Spec.GitHubAppRef = &v1alpha1.LocalObjectRef{Name: "app"}
+	if r.effectivePollInterval(p) != 5*time.Minute {
+		t.Error("missing webhook default")
+	}
+	p.Spec.QueueRule.PollInterval.Duration = 30 * time.Second
+	if r.effectivePollInterval(p) != 30*time.Second {
+		t.Error("explicit override lost")
+	}
+}
+
+func TestWebhookTargetsOnlyMatchingPolicy(t *testing.T) {
+	sch := runtime.NewScheme()
+	_ = v1alpha1.AddToScheme(sch)
+	p := newPolicy()
+	p.Spec.GitHubAppRef = &v1alpha1.LocalObjectRef{Name: "app"}
+	other := p.DeepCopy()
+	other.Name = "other"
+	other.Spec.GitHubAppRef.Name = "other-app"
+	cl := fake.NewClientBuilder().WithScheme(sch).WithObjects(p, other).Build()
+	r := &WarmRunnerPolicyReconciler{Client: cl}
+	reqs := r.requestsForWebhook(t.Context(), "app/org/repo")
+	if len(reqs) != 1 || reqs[0].Name != p.Name || reqs[0].Namespace != p.Namespace {
+		t.Fatalf("requests: %v", reqs)
 	}
 }

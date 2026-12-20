@@ -40,8 +40,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 // githubBaseURL is the GitHub REST API base used when constructing a
@@ -91,7 +94,8 @@ type WarmRunnerPolicyReconciler struct {
 	// the reconciler prefers the feed over Activity's poll; poll becomes a
 	// fallback with a longer default interval. Interface so unit tests can
 	// inject a stub.
-	EventFeed activity.EventFeed
+	EventFeed     activity.EventFeed
+	WebhookEvents chan event.TypedGenericEvent[string]
 
 	// prevPredictedLabels / prevActivityLabels track the label-set keys we
 	// emitted as warmrunners_{predicted,activity}_jobs_total samples for each
@@ -116,7 +120,7 @@ func (r *WarmRunnerPolicyReconciler) effectivePollInterval(pol *v1alpha1.WarmRun
 	if pol.Spec.GitHubAppRef != nil {
 		return defaultPollIntervalWithApp
 	}
-	return 0
+	return 30 * time.Second
 }
 
 func (r *WarmRunnerPolicyReconciler) adapterFor(t v1alpha1.Target) (adapter.Adapter, adapter.Ref, bool) {
@@ -405,12 +409,16 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, statusErr
 	}
 
-	return ctrl.Result{RequeueAfter: r.effectivePollInterval(&pol)}, nil
+	delay := r.effectivePollInterval(&pol)
+	if pol.Status.LastEventSource == v1alpha1.LastEventSourceWebhook && pol.Status.ActiveUntil != nil {
+		delay = min(delay, max(time.Millisecond, time.Until(pol.Status.ActiveUntil.Time)))
+	}
+	return ctrl.Result{RequeueAfter: delay}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *WarmRunnerPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		// GenerationChangedPredicate filters out events where only .status
 		// changed. Without it, each Status().Update fires a watch event,
 		// schedules another reconcile against a still-stale informer cache,
@@ -420,8 +428,11 @@ func (r *WarmRunnerPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// and trigger immediate reconciles as expected.
 		For(&v1alpha1.WarmRunnerPolicy{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("warmrunnerpolicy").
-		WithOptions(controller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles}).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: r.MaxConcurrentReconciles})
+	if r.WebhookEvents != nil {
+		b.WatchesRawSource(source.Channel(r.WebhookEvents, handler.TypedEnqueueRequestsFromMapFunc(r.requestsForWebhook)))
+	}
+	return b.Complete(r)
 }
 
 func errReason(err error) string {
@@ -555,25 +566,22 @@ func (r *WarmRunnerPolicyReconciler) computeActivity(
 ) (int32, []v1alpha1.PredictedLabelSet, map[string]int, error) {
 	defer r.emitActiveWindowMetrics(pol)
 
-	// v0.5.0 event-fed path: preferred over the poll when a GitHubApp
-	// CR is referenced AND the receiver has recorded a recent event.
-	if pol.Spec.GitHubAppRef != nil && r.EventFeed != nil {
-		contrib, matched, per, source, activeUntil := r.computeActivityFromFeed(pol)
-		if source == v1alpha1.LastEventSourceWebhook {
-			// Feed is fresh — return without falling through to poll.
-			pol.Status.LastEventSource = source
-			pol.Status.ActiveUntil = activeUntil
-			return contrib, matched, per, nil
-		}
-		// Feed stale (no recent event) → fall through to poll below.
-		// Poll path will overwrite LastEventSource to "poll" if it
-		// records anything, or leave it "" (empty) otherwise.
-	}
-
-	if r.Activity == nil {
+	pol.Status.ActiveUntil = nil
+	pol.Status.LastEventSource = ""
+	if pol.Spec.Activity != nil && !pol.Spec.Activity.Enabled {
 		return 0, nil, nil, nil
 	}
-	if pol.Spec.Activity != nil && !pol.Spec.Activity.Enabled {
+	// Pushes and jobs for other pools may have no matching labels yet.
+	// Sample triggered workflows at head_sha in that case.
+	if pol.Spec.GitHubAppRef != nil && r.EventFeed != nil {
+		contrib, matched, per, origin, until := r.computeActivityFromFeed(pol)
+		if contrib > 0 {
+			pol.Status.LastEventSource = origin
+			pol.Status.ActiveUntil = until
+			return contrib, matched, per, nil
+		}
+	}
+	if r.Activity == nil {
 		return 0, nil, nil, nil
 	}
 
@@ -641,19 +649,15 @@ func (r *WarmRunnerPolicyReconciler) computeActivity(
 func (r *WarmRunnerPolicyReconciler) computeActivityFromFeed(
 	pol *v1alpha1.WarmRunnerPolicy,
 ) (int32, []v1alpha1.PredictedLabelSet, map[string]int, string, *metav1.Time) {
-	repo := pol.Spec.GitHub.Owner + "/" + pol.Spec.GitHub.Repository
-	perLabelSet, lastEvent := r.EventFeed.Snapshot(repo)
-	if lastEvent.IsZero() {
-		return 0, nil, nil, "", nil
-	}
 	window := defaultActiveWindow
 	if pol.Spec.ActiveWindowSeconds != nil && *pol.Spec.ActiveWindowSeconds > 0 {
 		window = time.Duration(*pol.Spec.ActiveWindowSeconds) * time.Second
 	}
-	if time.Since(lastEvent) > window {
+	perLabelSet, windowStart := r.EventFeed.Snapshot(webhookKey(pol), window)
+	if windowStart.IsZero() || time.Since(windowStart) >= window {
 		return 0, nil, nil, "", nil
 	}
-	activeUntil := &metav1.Time{Time: lastEvent.Add(window)}
+	activeUntil := &metav1.Time{Time: windowStart.Add(window)}
 
 	var contrib int32
 	matched := make([]v1alpha1.PredictedLabelSet, 0, len(perLabelSet))

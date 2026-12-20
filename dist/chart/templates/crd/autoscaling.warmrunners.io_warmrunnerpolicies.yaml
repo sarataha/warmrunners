@@ -220,11 +220,10 @@ spec:
                     default: 2m
                     type: string
                   pollInterval:
-                    default: 30s
+                    description: PollInterval defaults to 30s, or 5m with githubAppRef.
                     type: string
                 required:
                 - cooldown
-                - pollInterval
                 type: object
               schedule:
                 items:
