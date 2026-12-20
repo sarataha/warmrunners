@@ -12,7 +12,7 @@
 //
 // # Bot filter
 //
-// `IsBotActor` and `BuiltinDenylist` implement spec §3.5. The builtin list
+// `IsBotActor` and `BuiltinDenylist` filter bot activity. The builtin list
 // captures the well-known GitHub-App bot logins; the user-supplied
 // `spec.activity.botLoginDenylist` is *appended* (merge, not replace) so
 // upgrading warmrunners never silently re-admits a previously-filtered bot.

@@ -194,8 +194,7 @@ func (g *WorkflowNeedsGraph) listActiveRuns(ctx context.Context, owner, repo, to
 
 // contributeRun walks one run's needs: graph and adds its contributions to
 // dst. Per-run failures (jobs listing, YAML fetch, parse) are absorbed:
-// this run contributes nothing, the rest of the poll continues. This is the
-// "drop one run" leg of the error model in spec §5.
+// this run contributes nothing, the rest of the poll continues.
 func (g *WorkflowNeedsGraph) contributeRun(ctx context.Context, owner, repo string, run runRef, token string, dst map[string]int) {
 	materialized, err := g.listJobs(ctx, owner, repo, run.ID, token)
 	if err != nil {
@@ -249,8 +248,7 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 		}
 		// Imminent = every entry in Needs is materialized. The API only
 		// surfaces materialized jobs, so treating any materialized job as a
-		// satisfied need is the conservative-safe simplification (spec §3.3
-		// step 5; plan Task 5 step 5).
+		// satisfied need trades possible overprediction for earlier warming.
 		if !allMaterialized(job.Needs, materialized) {
 			continue
 		}
@@ -375,8 +373,7 @@ func (g *WorkflowNeedsGraph) listJobs(ctx context.Context, owner, repo string, r
 
 // cachedGet issues a conditional GET and returns the body. The URL is the
 // cache key; If-None-Match is set when we have a prior ETag, and a 304
-// returns the cached payload without consuming primary-rate-limit quota
-// (see spec §4).
+// returns the cached payload without consuming primary-rate-limit quota.
 func (g *WorkflowNeedsGraph) cachedGet(ctx context.Context, u, token string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {

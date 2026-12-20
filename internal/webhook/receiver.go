@@ -38,9 +38,7 @@ func NewReceiver(lookup AppLookup, guard *ReplayGuard, disp *Dispatcher, log log
 const maxBodyBytes = 1 << 20
 
 // ServeHTTP implements http.Handler, verifying and dispatching a single
-// inbound GitHub webhook delivery. See the handler step order in the v0.5.0
-// plan (Task 5) — each stage short-circuits on failure and records the
-// corresponding metric.
+// inbound GitHub webhook delivery. See docs/design/webhook-prewarming.md.
 func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	start := time.Now()
 

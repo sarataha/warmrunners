@@ -26,7 +26,7 @@ const DefaultRunsCap = 50
 // signal. Anything outside this set is dropped via the event filter. The list
 // is conservative: schedule, check_run, check_suite, and workflow_run are all
 // either timer-driven or chained from other workflows and would otherwise
-// keep the floor warm even on a quiet repo (spec §3.4 / §3.5).
+// keep the floor warm even on a quiet repo.
 //
 // Stored as a set rather than the four banned values so an unknown future
 // event type defaults to "filtered" rather than "human" — the safer of the
@@ -61,7 +61,7 @@ type Hooks struct {
 // The sampler is intentionally narrow: it does NOT recurse through reusable
 // workflows, walk the needs: DAG, or examine the materialized jobs listing.
 // That belongs to the predictor; the activity signal asks "did a human push
-// something?" and sizes by the triggered workflows' fanout (spec §3.6).
+// something?" and sizes by the triggered workflows' fanout.
 //
 // Concurrency: safe for a single reconcile goroutine per repository. The
 // embedded fetcher is mutex-guarded; the sampler itself holds no per-call
@@ -148,7 +148,7 @@ type runsListResponse struct {
 	WorkflowRuns []workflowRun `json:"workflow_runs"`
 }
 
-// Sample implements Activity. See spec §3 (especially §3.5 + §3.6).
+// Sample implements Activity. See docs/design/activity-scaling.md.
 //
 // Error model:
 //   - Listing-level HTTP / decode error → (Sample{}, err). Hooks not called.

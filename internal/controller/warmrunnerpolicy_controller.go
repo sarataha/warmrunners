@@ -275,7 +275,7 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	dec := r.Scheduler.Decide(pol.Spec, time.Now(), scheduler.Demand{Queued: snap.Queued, Running: snap.Running}, current, lastDec)
 
 	// Predictor leg (v0.2.0). Folded in at the reconciler — Decide is
-	// unchanged per spec §3.4. The contribution is added to the candidate
+	// unchanged. The contribution is added to the candidate
 	// max BEFORE the backend-max clamp; the existing cooldown behavior is
 	// preserved because Decide already returns currentApplied when a
 	// decrease is blocked, so max(decide, predicted) cannot lower the
@@ -306,7 +306,7 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	// floor.max clamp. The cooldown semantics are preserved for the same
 	// reason: Decide already returned currentApplied when a decrease is
 	// blocked, so max(decide, predicted, activity) never lowers the floor
-	// inside cooldown. See spec §3.2.
+	// inside cooldown.
 	activityContrib, activityLabelSets, activityPerLabelSet, actErr := r.computeActivity(ctx, &pol)
 	if actErr != nil {
 		log.FromContext(ctx).Error(actErr, "activity error", "policy", pol.Name)
@@ -450,7 +450,7 @@ func errMsg(err error) string {
 }
 
 // predictorTopN caps Status.PredictedLabelSets to keep the CR object size
-// bounded. Spec §3.5 example showed two entries; plan §11 settled on N=8.
+// bounded.
 const predictorTopN = 8
 
 // computePredicted runs the predictor (if enabled) and returns the
@@ -591,7 +591,7 @@ func (r *WarmRunnerPolicyReconciler) computeActivity(
 	}
 
 	// Built-in denylist always applies; user-supplied entries are appended,
-	// never replace the builtin (spec §3.5).
+	// never replace the builtin.
 	denylist := append([]string(nil), activity.BuiltinDenylist...)
 	if pol.Spec.Activity != nil {
 		denylist = append(denylist, pol.Spec.Activity.BotLoginDenylist...)

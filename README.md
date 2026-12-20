@@ -29,7 +29,8 @@ wait for workflow data or a queued job.
 
 Decreases are rate-limited by a cooldown. The controller never deletes runners.
 
-See [`examples/`](examples/) for full policies.
+See [example policies](examples/) and the [architecture guide](docs/architecture.md)
+for how the controller combines these signals.
 
 ## Install
 

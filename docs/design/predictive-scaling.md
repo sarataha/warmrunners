@@ -1,0 +1,39 @@
+# Predicting downstream runner demand
+
+GitHub can omit a job from the jobs listing until its dependencies finish.
+For a pipeline with a build followed by four test jobs, waiting for all four
+to queue leaves runner startup on the critical path. The predictor uses the
+workflow definition to spot that demand while the build is still running.
+
+## How a run contributes
+
+The [workflow graph](../../internal/predictor/workflow_needs_graph.go) lists
+active runs, deduplicates run IDs and examines up to 50 by default. For each
+run it loads the workflow at the run's `head_sha` and lists jobs GitHub has
+already exposed. Using the run's revision keeps a later edit to the default
+branch from changing the prediction.
+
+A job contributes if it is absent from the listing and every job in its
+`needs` list is present. Presence is enough. Waiting for success would lose
+the lead time. This approximation can reserve capacity for a downstream job
+that a failed build or a condition later skips. The comparison uses API job
+names and YAML job IDs, so custom display names can affect the result.
+
+The [parser](../../internal/predictor/workflow/) expands static matrices.
+Each combination contributes one job to the same normalized label set.
+A literal runner group adds a `group:<name>` label. Local reusable workflows
+have cycle and depth guards. Remote workflows, dynamic labels and expression
+matrices are skipped when their demand cannot be resolved statically.
+
+## Cost and failures
+
+Conditional requests reuse cached responses when GitHub returns 304.
+The predictor and activity sampler share an in-memory workflow fetcher.
+The controller does not currently apply `workflowRefreshInterval` as a
+separate refresh timer.
+
+Failure to list active runs makes the prediction unavailable. A failure
+specific to one run skips that run so the others can still contribute.
+Check `PredictorAvailable`, `status.predictedFloor` and
+`status.predictedLabelSets`. The status list shows up to eight label sets.
+All matching sets count toward the floor before that display limit.

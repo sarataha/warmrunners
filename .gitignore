@@ -28,3 +28,6 @@ go.work
 
 # Personal, per-project Claude instructions (not shared)
 CLAUDE.local.md
+
+# Local implementation checklists and draft plans
+/docs/superpowers/plans/
