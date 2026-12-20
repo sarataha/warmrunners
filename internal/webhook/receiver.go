@@ -84,7 +84,7 @@ func (r *Receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // ServeHTTP; ignored by HandleFrame) and a non-nil error whenever the
 // delivery was not accepted.
 func (r *Receiver) handle(ctx context.Context, eventType, deliveryID, sigHeader, targetID string, body []byte, start time.Time) (int, error) {
-	_, secret, err := r.lookup.Resolve(ctx, targetID)
+	app, secret, err := r.lookup.Resolve(ctx, targetID)
 	if err != nil {
 		return http.StatusNotFound, fmt.Errorf("webhook: unknown installation target: %w", err)
 	}
@@ -98,7 +98,7 @@ func (r *Receiver) handle(ctx context.Context, eventType, deliveryID, sigHeader,
 		return http.StatusOK, nil
 	}
 
-	if err := r.disp.Handle(ctx, eventType, deliveryID, body); err != nil {
+	if err := r.disp.Handle(ctx, eventType, app.Name, body); err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("webhook: dispatch: %w", err)
 	}
 
@@ -128,7 +128,8 @@ func (r *Receiver) HandleFrame(ctx context.Context, headers map[string]string, b
 		return errors.New("webhook: malformed tunnel frame: missing required header")
 	}
 
-	if _, _, err := r.lookup.Resolve(ctx, targetID); err != nil {
+	app, _, err := r.lookup.Resolve(ctx, targetID)
+	if err != nil {
 		return fmt.Errorf("webhook: unknown installation target: %w", err)
 	}
 
@@ -137,7 +138,7 @@ func (r *Receiver) HandleFrame(ctx context.Context, headers map[string]string, b
 		return nil
 	}
 
-	if err := r.disp.Handle(ctx, eventType, deliveryID, body); err != nil {
+	if err := r.disp.Handle(ctx, eventType, app.Name, body); err != nil {
 		return fmt.Errorf("webhook: dispatch: %w", err)
 	}
 

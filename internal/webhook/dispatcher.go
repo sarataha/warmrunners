@@ -4,23 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/go-logr/logr"
 )
 
-// eventFeed is the local view of the activity event feed used by the
-// dispatcher. It is unexported so that PR2 can define the exported
-// interface in the activity package and this file can adopt it without
-// changing callers in this package.
 type eventFeed interface {
 	RecordPush(repo, headSHA string)
-	RecordJob(repo string, labels []string)
+	RecordJob(repo string, labels []string, runID, attempt int64)
 }
-
-// Parser is a placeholder for the per-SHA fanout refresh wiring that lands
-// in PR2 when the WRP controller is reconciled. For now it is unused by
-// Handle.
-type Parser any
 
 // pushPayload holds the fields consumed from a GitHub "push" webhook
 // delivery.
@@ -37,8 +29,9 @@ type pushPayload struct {
 type workflowJobPayload struct {
 	Action      string `json:"action"`
 	WorkflowJob struct {
-		Labels []string `json:"labels"`
-		RunID  int64    `json:"run_id"`
+		Labels     []string `json:"labels"`
+		RunAttempt int64    `json:"run_attempt"`
+		RunID      int64    `json:"run_id"`
 	} `json:"workflow_job"`
 	Repository struct {
 		FullName string `json:"full_name"`
@@ -49,27 +42,28 @@ type workflowJobPayload struct {
 // the activity event feed.
 type Dispatcher struct {
 	feed   eventFeed
-	parser Parser
+	notify func(string)
 	log    logr.Logger
 }
 
 // NewDispatcher constructs a Dispatcher.
-func NewDispatcher(feed eventFeed, parser Parser, log logr.Logger) *Dispatcher {
-	return &Dispatcher{feed: feed, parser: parser, log: log}
+func NewDispatcher(feed eventFeed, notify func(string), log logr.Logger) *Dispatcher {
+	return &Dispatcher{feed: feed, notify: notify, log: log}
 }
 
 // Handle processes a single webhook delivery identified by its GitHub
-// event type and delivery ID. body is the raw (already HMAC-verified)
+// event type and resolved App name. body is the raw (already HMAC-verified)
 // request body.
-func (d *Dispatcher) Handle(ctx context.Context, eventType string, deliveryID string, body []byte) error {
+func (d *Dispatcher) Handle(ctx context.Context, eventType string, appName string, body []byte) error {
+	var repo string
 	switch eventType {
 	case "push":
 		var p pushPayload
 		if err := json.Unmarshal(body, &p); err != nil {
 			return fmt.Errorf("webhook: decode push payload: %w", err)
 		}
-		d.feed.RecordPush(p.Repository.FullName, p.After)
-		return nil
+		repo = appName + "/" + strings.ToLower(p.Repository.FullName)
+		d.feed.RecordPush(repo, p.After)
 	case "workflow_job":
 		var p workflowJobPayload
 		if err := json.Unmarshal(body, &p); err != nil {
@@ -78,11 +72,15 @@ func (d *Dispatcher) Handle(ctx context.Context, eventType string, deliveryID st
 		if p.Action != "queued" {
 			return nil
 		}
-		d.feed.RecordJob(p.Repository.FullName, p.WorkflowJob.Labels)
-		return nil
+		repo = appName + "/" + strings.ToLower(p.Repository.FullName)
+		d.feed.RecordJob(repo, p.WorkflowJob.Labels, p.WorkflowJob.RunID, p.WorkflowJob.RunAttempt)
 	case "ping":
 		return nil
 	default:
 		return nil
 	}
+	if d.notify != nil {
+		d.notify(repo)
+	}
+	return nil
 }

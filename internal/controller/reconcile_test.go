@@ -207,18 +207,61 @@ func TestReconcile_DemandError_DoesNotChangeFloor(t *testing.T) {
 }
 
 type stubAdapter struct {
-	floor int32
-	err   error
+	floor                 int32
+	floorErr, maxErr, err error
+	writes                int
 }
 
 func (s *stubAdapter) GetFloor(_ context.Context, _ adapter.Ref) (int32, error) {
-	return s.floor, nil
+	return s.floor, s.floorErr
 }
 func (s *stubAdapter) SetFloor(_ context.Context, _ adapter.Ref, _ int32) error {
+	s.writes++
 	return s.err
 }
 func (s *stubAdapter) GetMax(_ context.Context, _ adapter.Ref) (int32, bool, error) {
-	return 0, false, nil
+	return 0, false, s.maxErr
+}
+
+func TestReconcile_AdapterReadError(t *testing.T) {
+	for name, ad := range map[string]*stubAdapter{
+		"floor": {floorErr: context.DeadlineExceeded},
+		"max":   {floor: 2, maxErr: context.DeadlineExceeded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sch := runtime.NewScheme()
+			_ = v1alpha1.AddToScheme(sch)
+			pol := newPolicy()
+			pol.Status.AppliedFloor = 2
+			pol.Spec.Floor.Min = 4
+			cl := fake.NewClientBuilder().WithScheme(sch).WithObjects(pol).WithStatusSubresource(pol).Build()
+			r := &WarmRunnerPolicyReconciler{
+				Client: cl, Scheme: sch, Scheduler: scheduler.NewHeuristic(), Demand: stubDemand{},
+				AdapterFunc: func(_ v1alpha1.Target) (adapter.Adapter, adapter.Ref, bool) { return ad, adapter.Ref{}, true },
+			}
+			key := client.ObjectKeyFromObject(pol)
+			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			if err == nil && result.RequeueAfter <= 0 {
+				t.Error("expected a retry")
+			}
+			if ad.writes != 0 {
+				t.Errorf("attempted %d writes after read failure", ad.writes)
+			}
+			var got v1alpha1.WarmRunnerPolicy
+			if err := cl.Get(t.Context(), key, &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Status.AppliedFloor != 2 {
+				t.Errorf("lost last applied floor: %d", got.Status.AppliedFloor)
+			}
+			for _, c := range got.Status.Conditions {
+				if c.Type == "AdapterAvailable" && c.Status == metav1.ConditionFalse {
+					return
+				}
+			}
+			t.Error("missing AdapterAvailable=False")
+		})
+	}
 }
 
 func TestReconcile_AdapterError_SetsCondition(t *testing.T) {
@@ -451,4 +494,9 @@ func TestReconcile_ConditionsCarryObservedGeneration(t *testing.T) {
 			t.Fatalf("condition %q has ObservedGeneration=%d, want 7", c.Type, c.ObservedGeneration)
 		}
 	}
+}
+
+// envtest installs the operator CRDs only, without ARC or GARM.
+func envtestAdapter(v1alpha1.Target) (adapter.Adapter, adapter.Ref, bool) {
+	return &stubAdapter{}, adapter.Ref{}, true
 }

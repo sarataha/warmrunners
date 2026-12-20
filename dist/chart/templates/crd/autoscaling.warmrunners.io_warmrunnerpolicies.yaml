@@ -9,14 +9,18 @@ metadata:
     {{- if .Values.crd.keep }}
     "helm.sh/resource-policy": keep
     {{- end }}
-    controller-gen.kubebuilder.io/version: v0.19.0
+    controller-gen.kubebuilder.io/version: v0.21.0
   name: warmrunnerpolicies.autoscaling.warmrunners.io
 spec:
   group: autoscaling.warmrunners.io
   names:
+    categories:
+    - warmrunners
     kind: WarmRunnerPolicy
     listKind: WarmRunnerPolicyList
     plural: warmrunnerpolicies
+    shortNames:
+    - wrp
     singular: warmrunnerpolicy
   scope: Namespaced
   versions:
@@ -30,6 +34,15 @@ spec:
     - jsonPath: .status.lastQueueDepth
       name: Queue
       type: integer
+    - jsonPath: .status.predictedFloor
+      name: Predicted
+      type: integer
+    - jsonPath: .status.activityFloor
+      name: Active
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -53,6 +66,53 @@ spec:
             type: object
           spec:
             properties:
+              activeWindowSeconds:
+                default: 600
+                description: |-
+                  ActiveWindowSeconds is the duration the activity floor is held at the
+                  predicted fanout after the most recent push or workflow_job event.
+                format: int32
+                maximum: 3600
+                minimum: 60
+                type: integer
+              activity:
+                description: ActivityConfig configures the activity-driven warm-floor
+                  signal (v0.3.0).
+                properties:
+                  botLoginDenylist:
+                    description: |-
+                      BotLoginDenylist is appended to the built-in denylist (dependabot[bot],
+                      renovate[bot], github-actions[bot], mergify[bot], codecov[bot],
+                      copilot-pull-request-reviewer[bot], self-hosted-renovate[bot]). Use
+                      for PAT-driven machine users that lack the [bot] suffix (e.g.
+                      "snyk-bot", "getsentry-bot", in-house "*-ci" / "*-deploy" accounts).
+                      Entries match workflow_run.actor.login exactly (case-sensitive).
+                    items:
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                  enabled:
+                    default: true
+                    type: boolean
+                  windowSeconds:
+                    default: 900
+                    description: |-
+                      WindowSeconds is the rolling window over which recent non-bot
+                      workflow_runs are counted. Defaults to 900 (15 minutes); see spec §3.4.
+                    format: int32
+                    maximum: 7200
+                    minimum: 60
+                    type: integer
+                type: object
+              dryRun:
+                default: false
+                description: |-
+                  DryRun stops the controller from patching the backend's warm-floor field
+                  while keeping every other signal (demand poll, predictor, activity,
+                  scheduler, status, metrics) live. Use to canary a new policy and watch
+                  what the controller WOULD apply before letting it act. Default false.
+                type: boolean
               floor:
                 properties:
                   max:
@@ -67,6 +127,9 @@ spec:
                 - max
                 - min
                 type: object
+                x-kubernetes-validations:
+                - message: min must be <= max
+                  rule: self.min <= self.max
               github:
                 properties:
                   auth:
@@ -100,15 +163,20 @@ spec:
                     type: object
                   labels:
                     items:
+                      maxLength: 64
                       type: string
+                    maxItems: 64
                     minItems: 1
                     type: array
+                    x-kubernetes-list-type: atomic
                   owner:
+                    maxLength: 253
                     type: string
                   repository:
                     description: |-
                       Repository is required: v1 supports repo-level polling only. An empty
                       value would build an invalid org-level URL (/repos/owner//actions/runs).
+                    maxLength: 253
                     minLength: 1
                     type: string
                 required:
@@ -117,33 +185,45 @@ spec:
                 - owner
                 - repository
                 type: object
+              githubAppRef:
+                description: |-
+                  GitHubAppRef selects the cluster-scoped GitHubApp CR that provides the
+                  receiver credentials for event-driven pre-warm. When set, the reconciler
+                  consumes the webhook-fed activity signal and treats REST polling as a
+                  fallback only.
+                properties:
+                  name:
+                    type: string
+                required:
+                - name
+                type: object
+              predictor:
+                description: PredictorConfig configures the codebase-aware Predictor
+                  (v0.2.0).
+                properties:
+                  enabled:
+                    default: true
+                    type: boolean
+                  maxRunsPerPoll:
+                    default: 50
+                    format: int32
+                    maximum: 500
+                    minimum: 1
+                    type: integer
+                  workflowRefreshInterval:
+                    default: 5m
+                    type: string
+                type: object
               queueRule:
                 properties:
                   cooldown:
                     default: 2m
                     type: string
-                  headroom:
-                    items:
-                      properties:
-                        addRunners:
-                          format: int32
-                          minimum: 0
-                          type: integer
-                        whenQueueAtLeast:
-                          format: int32
-                          minimum: 1
-                          type: integer
-                      required:
-                      - addRunners
-                      - whenQueueAtLeast
-                      type: object
-                    type: array
                   pollInterval:
-                    default: 30s
+                    description: PollInterval defaults to 30s, or 5m with githubAppRef.
                     type: string
                 required:
                 - cooldown
-                - pollInterval
                 type: object
               schedule:
                 items:
@@ -154,14 +234,23 @@ spec:
                       type: integer
                     days:
                       items:
+                        maxLength: 16
                         type: string
+                      maxItems: 7
                       minItems: 1
                       type: array
+                      x-kubernetes-list-type: atomic
                     from:
+                      maxLength: 5
+                      pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                       type: string
                     to:
+                      maxLength: 5
+                      pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
                       type: string
                     tz:
+                      maxLength: 64
+                      pattern: ^[A-Za-z]+(?:/[A-Za-z0-9_+\-]+){0,2}$
                       type: string
                   required:
                   - base
@@ -170,6 +259,10 @@ spec:
                   - to
                   - tz
                   type: object
+                  x-kubernetes-validations:
+                  - message: from must be earlier than to
+                    rule: self.from < self.to
+                maxItems: 64
                 type: array
               target:
                 description: Exactly one of Arc or Garm MUST be set. Validated by
@@ -180,8 +273,10 @@ spec:
                       runnerSet:
                         properties:
                           name:
+                            maxLength: 253
                             type: string
                           namespace:
+                            maxLength: 253
                             type: string
                         required:
                         - name
@@ -195,8 +290,10 @@ spec:
                       pool:
                         properties:
                           name:
+                            maxLength: 253
                             type: string
                           namespace:
+                            maxLength: 253
                             type: string
                         required:
                         - name
@@ -217,6 +314,32 @@ spec:
             type: object
           status:
             properties:
+              activeUntil:
+                description: |-
+                  ActiveUntil is when the current activity window expires. Zero when no
+                  event has been recorded for this policy.
+                format: date-time
+                type: string
+              activityFloor:
+                format: int32
+                type: integer
+              activityLabelSets:
+                items:
+                  description: PredictedLabelSet is one entry in Status.PredictedLabelSets.
+                  properties:
+                    count:
+                      format: int32
+                      type: integer
+                    labels:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - count
+                  - labels
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               appliedFloor:
                 format: int32
                 type: integer
@@ -276,9 +399,17 @@ spec:
                   - type
                   type: object
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               desiredFloor:
                 format: int32
                 type: integer
+              dryRun:
+                description: |-
+                  DryRun mirrors spec.dryRun so operators can confirm at a glance that
+                  the controller is in observe-only mode.
+                type: boolean
               lastDecreaseTime:
                 description: |-
                   LastDecreaseTime is when the warm-floor was last decreased. It feeds the
@@ -286,12 +417,41 @@ spec:
                   per-poll reconcile time.
                 format: date-time
                 type: string
+              lastEventSource:
+                description: |-
+                  LastEventSource records the origin of the most recent activity signal:
+                  `webhook` when it came from the GitHub App receiver, `poll` when it came
+                  from the REST fallback, empty when no event has been seen.
+                enum:
+                - webhook
+                - poll
+                type: string
               lastQueueDepth:
                 format: int32
                 type: integer
               lastReconcileTime:
                 format: date-time
                 type: string
+              predictedFloor:
+                format: int32
+                type: integer
+              predictedLabelSets:
+                items:
+                  description: PredictedLabelSet is one entry in Status.PredictedLabelSets.
+                  properties:
+                    count:
+                      format: int32
+                      type: integer
+                    labels:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - count
+                  - labels
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
         type: object
     served: true

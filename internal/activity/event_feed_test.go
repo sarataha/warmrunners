@@ -24,9 +24,9 @@ func withNow(f EventFeed, fn func() time.Time) {
 func TestInMemoryEventFeed_RecordJobUpdatesSnapshot(t *testing.T) {
 	f := NewInMemoryEventFeed(logr.Discard())
 
-	f.RecordJob("acme/widgets", []string{"self-hosted", "linux"})
+	f.RecordJob("acme/widgets", []string{"self-hosted", "linux"}, 1, 1)
 
-	perLabelSet, lastEvent := f.Snapshot("acme/widgets")
+	perLabelSet, lastEvent := f.Snapshot("acme/widgets", time.Minute)
 	if perLabelSet == nil {
 		t.Fatalf("expected non-nil perLabelSet")
 	}
@@ -49,9 +49,9 @@ func TestInMemoryEventFeed_RecordPushMergesFanout(t *testing.T) {
 	f.RecordPush("acme/widgets", "deadbeef")
 
 	withNow(f, func() time.Time { return jobTime })
-	f.RecordJob("acme/widgets", []string{"linux"})
+	f.RecordJob("acme/widgets", []string{"linux"}, 1, 1)
 
-	perLabelSet, lastEvent := f.Snapshot("acme/widgets")
+	perLabelSet, lastEvent := f.Snapshot("acme/widgets", time.Minute)
 	if len(perLabelSet) != 1 {
 		t.Fatalf("expected 1 entry, got %d: %v", len(perLabelSet), perLabelSet)
 	}
@@ -67,7 +67,7 @@ func TestInMemoryEventFeed_RecordPushMergesFanout(t *testing.T) {
 func TestInMemoryEventFeed_SnapshotZeroWhenEmpty(t *testing.T) {
 	f := NewInMemoryEventFeed(logr.Discard())
 
-	perLabelSet, lastEvent := f.Snapshot("does/not/exist")
+	perLabelSet, lastEvent := f.Snapshot("does/not/exist", time.Minute)
 	if perLabelSet != nil {
 		t.Errorf("expected nil perLabelSet, got %v", perLabelSet)
 	}
@@ -91,11 +91,54 @@ func TestInMemoryEventFeed_Concurrent_race(t *testing.T) {
 			case 0:
 				f.RecordPush(repo, "sha123")
 			case 1:
-				f.RecordJob(repo, []string{"self-hosted", "linux"})
+				f.RecordJob(repo, []string{"self-hosted", "linux"}, 1, 1)
 			case 2:
-				_, _ = f.Snapshot(repo)
+				_, _ = f.Snapshot(repo, time.Minute)
 			}
 		}(i)
 	}
 	wg.Wait()
+}
+
+func TestPushCannotReviveOldJobs(t *testing.T) {
+	f := NewInMemoryEventFeed(logr.Discard())
+	now := time.Now()
+	withNow(f, func() time.Time { return now })
+	f.RecordJob("org/repo", []string{"linux"}, 1, 1)
+	now = now.Add(2 * time.Hour)
+	f.RecordPush("org/repo", "abc")
+	if counts, _ := f.Snapshot("org/repo", time.Minute); len(counts) > 0 {
+		t.Fatalf("stale jobs: %v", counts)
+	}
+}
+
+func TestPeakFanoutPerRunAndPolicyWindow(t *testing.T) {
+	f := NewInMemoryEventFeed(logr.Discard())
+	now := time.Now()
+	withNow(f, func() time.Time { return now })
+	for _, run := range []int64{1, 1, 2} {
+		f.RecordJob("org/repo", []string{"linux"}, run, 1)
+	}
+	now = now.Add(90 * time.Second)
+	f.RecordJob("org/repo", []string{"linux"}, 3, 1)
+	for window, want := range map[time.Duration]int{time.Minute: 1, 5 * time.Minute: 2} {
+		counts, _ := f.Snapshot("org/repo", window)
+		if counts["linux"] != want {
+			t.Errorf("%s: %v, want peak %d", window, counts, want)
+		}
+	}
+}
+
+func TestLaterPushDoesNotDelayJobExpiry(t *testing.T) {
+	f := NewInMemoryEventFeed(logr.Discard())
+	start := time.Now()
+	now := start
+	withNow(f, func() time.Time { return now })
+	f.RecordJob("org/repo", []string{"linux"}, 1, 1)
+	now = now.Add(45 * time.Second)
+	f.RecordPush("org/repo", "new")
+	_, at := f.Snapshot("org/repo", time.Minute)
+	if !at.Equal(start) {
+		t.Fatal("push delayed expiry of original job")
+	}
 }

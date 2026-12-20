@@ -28,11 +28,14 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"github.com/go-logr/logr"
 	"go.uber.org/zap/zapcore"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -159,7 +162,13 @@ func main() {
 		// These configurations ensure that only authorized users and service accounts
 		// can access the metrics endpoint. The RBAC are configured in 'config/rbac/kustomization.yaml'. More info:
 		// https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.22.1/pkg/metrics/filters#WithAuthenticationAndAuthorization
-		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
+		metricsServerOptions.FilterProvider = func(config *rest.Config, c *http.Client) (metricsserver.Filter, error) {
+			filter, err := filters.WithAuthenticationAndAuthorization(config, c)
+			if err != nil {
+				return nil, err
+			}
+			return protectMetrics(filter), nil
+		}
 	}
 
 	// If the certificate is not specified, controller-runtime will automatically
@@ -265,7 +274,8 @@ func main() {
 
 	appLookup := warmwebhook.NewCachedAppLookup(mgr.GetClient(), setupLog.WithName("app-lookup"))
 
-	dispatcher := warmwebhook.NewDispatcher(eventFeed, nil /* parser wired later */, setupLog.WithName("dispatcher"))
+	wrpReconciler.WebhookEvents = make(chan event.TypedGenericEvent[string], 256)
+	dispatcher := warmwebhook.NewDispatcher(eventFeed, wrpReconciler.NotifyWebhook, setupLog.WithName("dispatcher"))
 
 	receiver := warmwebhook.NewReceiver(appLookup, replayGuard, dispatcher, setupLog.WithName("webhook-receiver"))
 
@@ -327,5 +337,16 @@ func parseLogLevel(s string) (zapcore.Level, error) {
 		return zapcore.ErrorLevel, nil
 	default:
 		return zapcore.InfoLevel, fmt.Errorf("invalid --log-level %q: want one of debug|info|warn|error", s)
+	}
+}
+
+// controller-runtime also filters extra handlers. Only the GitHub receiver
+// authenticates its own requests using the App webhook secret.
+func protectMetrics(filter metricsserver.Filter) metricsserver.Filter {
+	return func(logger logr.Logger, h http.Handler) (http.Handler, error) {
+		if _, ok := h.(*warmwebhook.Receiver); ok {
+			return h, nil
+		}
+		return filter(logger, h)
 	}
 }

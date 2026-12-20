@@ -2,30 +2,17 @@
 
 ## What it does
 
-Without this feature, warmrunners learns about activity only by polling the
-GitHub REST API every `pollInterval`. With a `GitHubApp` configured and
-referenced from a policy, a `push` fires the App's webhook, the receiver
-verifies and parses it, and the policy's floor bumps immediately — usually
-under a second, well before the matching `workflow_run` would appear in a poll
-cycle.
+A push or queued job wakes policies that reference the receiving GitHub App
+and repository. Each policy counts jobs with matching runner labels in its
+`activeWindowSeconds` window (default 600). For each label set, the controller
+uses the highest job count from a single run. A new push cannot revive expired
+jobs. Setting `activity.enabled: false` disables both activity sources.
 
-## What that saves
-
-First-CI wait on a cold pool is `poll gap + runner boot`. Poll gap is up to
-`pollInterval` (30 s default); runner boot is 15–30 s. Webhook mode cuts the
-poll gap to ~1 s.
-
-| Push in a quiet period                | Without webhook | With webhook |
-|---------------------------------------|-----------------|--------------|
-| First push (cold pool)                | ~45–60 s        | ~16–31 s     |
-| Subsequent pushes in the active window| ~15–30 s        | ~2 s         |
-
-The rolling `activeWindowSeconds` (default 600) keeps the pool warm across a
-dev session, so back-to-back pushes assign to already-idle runners instead of
-paying the boot cost each time.
- If the webhook path goes down (relay unreachable, App misconfigured,
-ingress flaky), the poller keeps running underneath it and the controller
-falls back to REST observations automatically.
+A push contains no job labels. When no recent jobs match, the controller
+checks GitHub for triggered workflows and reads their YAML at the run's
+`head_sha`. If the run is still unavailable, the next queued job or poll
+can supply the missing signal. GitHub delivery, API calls and runner boot
+all affect how quickly jobs start.
 
 ## Prerequisites
 
@@ -76,8 +63,9 @@ falls back to REST observations automatically.
    ```
 
 6. Point the App's webhook URL at `https://warmrunners.example.io/github/webhook`.
-   The receiver mounts on the metrics server; expose that Service through an
-   Ingress with TLS.
+   Route only `/github/webhook` through the Ingress to HTTPS port 8443 on
+   the metrics Service. The receiver authenticates deliveries with the App
+   webhook secret. Kubernetes authentication still protects `/metrics`.
 
 ## Setup — tunnel mode
 
@@ -122,25 +110,23 @@ spec:
 
 ## Verifying it works
 
-- `kubectl get gha` — expect `HEALTHY=true` and a recent `LASTDELIVERY`.
-- Push to a repository covered by the policy.
-- `kubectl get wrp <name> -o jsonpath='{.status.lastEventSource}'` returns
-  `webhook` within about a second.
-- `kubectl get wrp <name> -o jsonpath='{.status.activeUntil}'` is non-empty.
-- Metrics confirm the same thing:
-  `warmrunners_webhook_events_total{event="push",verified="true"}` (ingress)
-  or `…,verified="tunnel"` (tunnel) incremented, and
-  `warmrunners_active_window_seconds_remaining{repo="..."}` > 0.
+1. Trigger a workflow that queues jobs matching the policy's labels.
+2. Run `kubectl get wrp <name> -w` and check the desired and applied floors.
+3. Inspect `kubectl get wrp <name> -o yaml`. Matching webhook jobs set
+   `status.lastEventSource` to `webhook` and populate `status.activeUntil`.
+   A push handled through the workflow sampler may initially report `poll`.
+4. Check `warmrunners_webhook_events_total` for accepted deliveries.
 
 ## Poll fallback
 
-- When `githubAppRef` is set, the reconciler defaults `pollInterval` to
-  300s (up from 30s pre-v0.5).
-- The poller still runs. When the webhook has not delivered anything in the
-  last `2 * pollInterval`, the reconciler treats poll observations as
-  authoritative and sets `status.lastEventSource = poll`.
-- Under healthy webhook flow, the poll still runs, sees no new activity, and
-  adds negligible rate-limit pressure — typically `304`s.
+Omitting `queueRule.pollInterval` selects 5 minutes with `githubAppRef`
+and 30 seconds otherwise. Existing policies with a stored interval keep it.
+Remove the field to adopt the new default. The controller also schedules
+a check when the webhook window expires.
+
+The fallback sampler uses `activity.windowSeconds` (default 900 seconds).
+It can keep the pool warm after webhook jobs expire. Schedule, predictor
+and cooldown rules also continue to apply.
 
 ## Troubleshooting
 

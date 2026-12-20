@@ -14,21 +14,22 @@ import (
 // events arriving after Snapshot was called are visible on the next call.
 type EventFeed interface {
 	RecordPush(repo, headSHA string)
-	RecordJob(repo string, labels []string)
+	RecordJob(repo string, labels []string, runID, attempt int64)
 	// Snapshot returns the merged fanout per label-set for repo, plus the
-	// timestamp of the most recent event. lastEvent is the zero time.Time
-	// when no event has been recorded.
-	Snapshot(repo string) (perLabelSet map[string]int, lastEvent time.Time)
+	// timestamp of the first job to expire, or the latest push
+	// when no jobs remain. A missing repository returns zero time.
+	Snapshot(repo string, window time.Duration) (perLabelSet map[string]int, windowStart time.Time)
 }
 
-// repoState is the per-repo accumulator held by inMemoryFeed.
+type queuedJob struct {
+	at           time.Time
+	run, attempt int64
+	key          string
+}
+
 type repoState struct {
-	perLabelSet map[string]int
-	lastEvent   time.Time
-	// lastHeadSHA is the latest head SHA seen on a push. Not currently read
-	// by callers; kept for future push->YAML refresh work and for
-	// /metrics debugging.
-	lastHeadSHA string
+	jobs      []queuedJob
+	lastEvent time.Time
 }
 
 // inMemoryFeed is the in-process EventFeed implementation. It holds no
@@ -38,7 +39,7 @@ type repoState struct {
 type inMemoryFeed struct {
 	log logr.Logger
 	mu  sync.RWMutex
-	// repos is keyed by full repo name ("owner/name").
+	// repos is keyed by GitHub App and repository ("app/owner/name").
 	repos map[string]*repoState
 	// now is a test seam; nil means use time.Now.
 	now func() time.Time
@@ -67,61 +68,68 @@ func (f *inMemoryFeed) clock() time.Time {
 	return time.Now()
 }
 
-// getOrCreate returns the repoState for repo, creating it if absent. Callers
-// must hold f.mu for writing.
-func (f *inMemoryFeed) getOrCreate(repo string) *repoState {
-	rs, ok := f.repos[repo]
-	if !ok {
-		rs = &repoState{perLabelSet: make(map[string]int)}
-		f.repos[repo] = rs
-	}
-	return rs
-}
-
-// RecordPush records a push event's head SHA and timestamp for repo. It does
-// not fetch or parse workflow YAML; per-label-set counts come from
-// RecordJob alone.
-func (f *inMemoryFeed) RecordPush(repo, headSHA string) {
+// Keep at most the longest window permitted by the policy CRD. Shorter
+// windows are evaluated independently so policies can share the same feed.
+func (f *inMemoryFeed) record(repo string, job *queuedJob) {
 	if repo == "" {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rs := f.getOrCreate(repo)
-	rs.lastEvent = f.clock()
-	rs.lastHeadSHA = headSHA
-}
-
-// RecordJob increments the per-label-set counter for repo using labels as
-// deterministic ground truth from the webhook payload.
-func (f *inMemoryFeed) RecordJob(repo string, labels []string) {
-	if repo == "" || labels == nil {
-		return
+	now := f.clock()
+	rs := f.repos[repo]
+	if rs == nil {
+		rs = &repoState{}
+		f.repos[repo] = rs
 	}
-	key := predictor.LabelSetKey(labels)
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	rs := f.getOrCreate(repo)
-	rs.perLabelSet[key]++
-	rs.lastEvent = f.clock()
+	rs.lastEvent = now
+	for len(rs.jobs) > 0 && now.Sub(rs.jobs[0].at) >= time.Hour {
+		rs.jobs = rs.jobs[1:]
+	}
+	if job != nil {
+		job.at = now
+		rs.jobs = append(rs.jobs, *job)
+	}
 }
 
-// Snapshot returns a defensive copy of repo's per-label-set counts and its
-// most recent event timestamp. It returns (nil, time.Time{}) when repo has
-// no recorded events.
-func (f *inMemoryFeed) Snapshot(repo string) (map[string]int, time.Time) {
+// A push triggers an immediate workflow-run sample when job labels are unknown.
+func (f *inMemoryFeed) RecordPush(repo, _ string) {
+	f.record(repo, nil)
+}
+
+func (f *inMemoryFeed) RecordJob(repo string, labels []string, runID, attempt int64) {
+	if len(labels) > 0 {
+		f.record(repo, &queuedJob{key: predictor.LabelSetKey(labels), run: runID, attempt: attempt})
+	}
+}
+
+// Snapshot takes the highest fanout per label set across recent runs.
+// A new push cannot refresh the timestamps of jobs from a previous run.
+func (f *inMemoryFeed) Snapshot(repo string, window time.Duration) (map[string]int, time.Time) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-
-	rs, ok := f.repos[repo]
-	if !ok {
+	rs := f.repos[repo]
+	if rs == nil {
 		return nil, time.Time{}
 	}
-
-	perLabelSet := make(map[string]int, len(rs.perLabelSet))
-	for k, v := range rs.perLabelSet {
-		perLabelSet[k] = v
+	now := f.clock()
+	type group struct {
+		run, attempt int64
+		key          string
 	}
-	return perLabelSet, rs.lastEvent
+	counts := make(map[group]int)
+	peak := make(map[string]int)
+	start := rs.lastEvent
+	for _, job := range rs.jobs {
+		if now.Sub(job.at) >= window {
+			continue
+		}
+		if job.at.Before(start) {
+			start = job.at
+		}
+		g := group{job.run, job.attempt, job.key}
+		counts[g]++
+		peak[job.key] = max(peak[job.key], counts[g])
+	}
+	return peak, start
 }
