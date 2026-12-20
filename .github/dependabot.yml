@@ -12,6 +12,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # k8s.io minor versions must match what controller-runtime supports.
+    # Bump them together with controller-runtime by hand.
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types: ["version-update:semver-minor"]
     groups:
       go-modules:
         patterns: ["*"]
