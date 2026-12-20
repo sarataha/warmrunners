@@ -104,6 +104,12 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 
 ##@ Build
 
+.PHONY: release-prep
+release-prep: ## Date the changelog and bump install docs for VERSION (run before tagging).
+	@test -n "$(VERSION)" || { echo "usage: make release-prep VERSION=x.y.z"; exit 1; }
+	bash hack/release-docs.sh $(VERSION)
+
+
 .PHONY: build
 build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go
