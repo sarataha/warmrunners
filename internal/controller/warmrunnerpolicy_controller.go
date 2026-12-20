@@ -246,7 +246,23 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	}
 	setCondition(&pol, "DemandSourceAvailable", demErr == nil, errReason(demErr), errMsg(demErr), pol.Generation)
 
-	current, _ := ad.GetFloor(ctx, ref)
+	// Keep the last applied floor until both backend reads succeed. A failed
+	// read is neither a zero floor nor an absent backend cap.
+	readFailed := func(err error) (ctrl.Result, error) {
+		reconcileErrors.WithLabelValues(pol.Name, "adapter").Inc()
+		setCondition(&pol, "AdapterAvailable", false, errReason(err), errMsg(err), pol.Generation)
+		now := metav1.Now()
+		pol.Status.LastReconcileTime = &now
+		if statusErr := r.Status().Update(ctx, &pol); statusErr != nil {
+			reconcileErrors.WithLabelValues(pol.Name, "status_update").Inc()
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, err
+	}
+	current, floorErr := ad.GetFloor(ctx, ref)
+	if floorErr != nil {
+		return readFailed(fmt.Errorf("read backend floor: %w", floorErr))
+	}
 	var lastDec time.Time
 	if pol.Status.LastDecreaseTime != nil {
 		lastDec = pol.Status.LastDecreaseTime.Time
@@ -307,7 +323,11 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 
 	// Clamp to the backend's own max-runner cap. floor.max may exceed it, in
 	// which case the backend would reject the patch live.
-	if backendMax, set, maxErr := ad.GetMax(ctx, ref); maxErr == nil && set && dec.DesiredFloor > backendMax {
+	backendMax, set, maxErr := ad.GetMax(ctx, ref)
+	if maxErr != nil {
+		return readFailed(fmt.Errorf("read backend maximum: %w", maxErr))
+	}
+	if set && dec.DesiredFloor > backendMax {
 		dec.DesiredFloor = backendMax
 	}
 
