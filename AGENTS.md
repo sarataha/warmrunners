@@ -74,4 +74,7 @@ and report any validation that remains outstanding.
 
 For a code release, exercise the change in a fresh kind cluster against the
 live test repository before signing a version tag. Pushing a version tag starts
-the [release workflow](.github/workflows/release.yml).
+the [release workflow](.github/workflows/release.yml). After publishing, it opens a
+PR that moves the `[Unreleased]` changelog entries under the new version and
+bumps the install docs (`hack/release-docs.sh`). Keep `[Unreleased]` current
+in each PR.
