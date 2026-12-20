@@ -10,7 +10,7 @@ signatures are public — verify them anonymously before deploying.
 cosign verify \
   --certificate-identity-regexp="^https://github.com/sarataha/warmrunners/.github/workflows/release.yml@refs/tags/v.*$" \
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-  ghcr.io/sarataha/warmrunners:v0.3.0
+  ghcr.io/sarataha/warmrunners:v0.5.1
 ```
 
 ## Helm chart
@@ -19,7 +19,7 @@ cosign verify \
 cosign verify \
   --certificate-identity-regexp="^https://github.com/sarataha/warmrunners/.github/workflows/release.yml@refs/tags/v.*$" \
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-  ghcr.io/sarataha/charts/warmrunners:0.3.0
+  ghcr.io/sarataha/charts/warmrunners:0.5.1
 ```
 
 ## SBOM attestation
@@ -28,7 +28,7 @@ cosign verify \
 cosign verify-attestation --type spdxjson \
   --certificate-identity-regexp="^https://github.com/sarataha/warmrunners/.github/workflows/release.yml@refs/tags/v.*$" \
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-  ghcr.io/sarataha/warmrunners:v0.3.0
+  ghcr.io/sarataha/warmrunners:v0.5.1
 ```
 
 Each release's GitHub Releases page also has a downloadable `*.spdx.json` SBOM

@@ -36,7 +36,7 @@ for how the controller combines these signals.
 
 ```sh
 helm install warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
-  --version 0.5.0 --namespace warmrunners-system --create-namespace
+  --version 0.5.1 --namespace warmrunners-system --create-namespace
 ```
 
 Then create a `Secret` with a GitHub token and a `WarmRunnerPolicy` (see [`examples/`](examples/)).
