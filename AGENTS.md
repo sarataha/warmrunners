@@ -36,9 +36,11 @@ runners warm. Start with the package relevant to the change.
 
 ## Develop and verify
 
-1. Read the relevant spec and [implementation plan](docs/superpowers/plans/).
-   Keep changes focused and match the existing package layout. Use generic
-   examples and avoid organization-specific names, labels and schedules.
+1. Start with the current code and tests. Consult the relevant spec when
+   you need design rationale. The [old plans](docs/superpowers/plans/) are
+   historical records. Their task lists, tool requirements and dependency
+   versions can be obsolete. Keep edits focused, follow the package layout
+   and use generic examples without organization-specific names or schedules.
 2. For behavior changes, write and run a failing regression test first.
    Implement the smallest fix, run it again, then refactor. Use `httptest`
    for GitHub, `client/fake` for unit tests and `envtest` for API server behavior.
