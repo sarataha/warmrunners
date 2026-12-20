@@ -1,6 +1,6 @@
 # warmrunners
 
-[![Tests](https://github.com/sarataha/warmrunners/actions/workflows/test.yml/badge.svg)](https://github.com/sarataha/warmrunners/actions/workflows/test.yml)
+[![CI](https://github.com/sarataha/warmrunners/actions/workflows/ci.yml/badge.svg)](https://github.com/sarataha/warmrunners/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/sarataha/warmrunners)](https://github.com/sarataha/warmrunners/releases)
 [![Go](https://img.shields.io/github/go-mod/go-version/sarataha/warmrunners)](go.mod)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
