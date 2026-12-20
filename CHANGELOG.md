@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-20
+
 ### Fixed
 - Helm now installs both CRDs, the full policy schema and GitHubApp permissions.
 - Push and queued-job deliveries wake matching policies. Activity respects
@@ -15,8 +17,6 @@ All notable changes to this project are documented here. Format follows
 - GitHub can authenticate webhook deliveries with the App secret while
   metrics retain Kubernetes authentication.
 - Failed backend floor or maximum reads stop writes and trigger a retry.
-
-## [0.5.1] - 2026-12-01
 
 ### Security
 - Updated `golang.org/x/net`, `golang.org/x/text`, `google.golang.org/grpc`, and

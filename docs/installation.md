@@ -24,7 +24,7 @@ service into the `warmrunners-system` namespace.
 
 ```sh
 helm install warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
-  --version 0.5.0 \
+  --version 0.5.1 \
   --namespace warmrunners-system \
   --create-namespace
 ```
@@ -48,7 +48,7 @@ The chart README packaged with the release lists every value.
 ### Raw manifests (kubectl)
 
 ```sh
-kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.0/install.yaml
+kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.1/install.yaml
 ```
 
 `install.yaml` is the same content the Helm chart renders, with default values.
@@ -78,7 +78,7 @@ spec:
   chart:
     spec:
       chart: warmrunners
-      version: "0.5.0"
+      version: "0.5.1"
       sourceRef:
         kind: HelmRepository
         name: warmrunners
@@ -103,7 +103,7 @@ spec:
   source:
     repoURL: ghcr.io/sarataha/charts
     chart: warmrunners
-    targetRevision: "0.5.0"
+    targetRevision: "0.5.1"
     helm:
       values: |
         controllerManager:
@@ -123,8 +123,8 @@ For development or unreleased builds:
 ```sh
 git clone https://github.com/sarataha/warmrunners.git
 cd warmrunners
-git checkout v0.5.0
-make deploy IMG=ghcr.io/sarataha/warmrunners:v0.5.0
+git checkout v0.5.1
+make deploy IMG=ghcr.io/sarataha/warmrunners:v0.5.1
 ```
 
 ## Verify the install
@@ -135,10 +135,10 @@ Check the controller is running:
 kubectl -n warmrunners-system get deploy,pod
 ```
 
-Confirm the CRD is registered:
+Confirm both CRDs are registered.
 
 ```sh
-kubectl get crd warmrunnerpolicies.autoscaling.warmrunners.io
+kubectl get crd warmrunnerpolicies.autoscaling.warmrunners.io githubapps.autoscaling.warmrunners.io
 ```
 
 Create a GitHub token Secret and a sample policy:
@@ -147,7 +147,7 @@ Create a GitHub token Secret and a sample policy:
 kubectl create secret generic gh-token \
   --from-literal=token=ghp_xxx \
   --namespace default
-kubectl apply -f https://raw.githubusercontent.com/sarataha/warmrunners/v0.5.0/examples/policy-arc.yaml
+kubectl apply -f https://raw.githubusercontent.com/sarataha/warmrunners/v0.5.1/examples/policy-arc.yaml
 ```
 
 Watch the status fields populate:
@@ -156,8 +156,9 @@ Watch the status fields populate:
 kubectl get warmrunnerpolicy -w
 ```
 
-`APPLIED` (the floor written to the backend) and `PREDICTED` (the controller's
-current target) should converge within one `pollInterval` (30s by default).
+Compare `DESIRED` with `APPLIED` after a successful reconciliation.
+In dry-run mode the controller leaves the applied floor unchanged.
+`PREDICTED` shows only the predictor's contribution.
 
 ## Upgrade
 
@@ -165,14 +166,14 @@ Helm:
 
 ```sh
 helm upgrade warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
-  --version 0.5.0 \
+  --version 0.5.1 \
   --namespace warmrunners-system
 ```
 
 kubectl:
 
 ```sh
-kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.0/install.yaml
+kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.1/install.yaml
 ```
 
 Flux and Argo CD reconcile automatically once you bump `version` /
@@ -195,7 +196,7 @@ place. Delete it explicitly to remove every policy.
 kubectl:
 
 ```sh
-kubectl delete -f https://github.com/sarataha/warmrunners/releases/download/v0.5.0/install.yaml
+kubectl delete -f https://github.com/sarataha/warmrunners/releases/download/v0.5.1/install.yaml
 ```
 
 ## Next steps
