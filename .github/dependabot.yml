@@ -17,6 +17,9 @@ updates:
     ignore:
       - dependency-name: "k8s.io/*"
         update-types: ["version-update:semver-minor"]
+      # actionlint v1.7.12 (latest) needs the yaml v4 release candidate API;
+      # v4.0.0 breaks its build. Drop once actionlint moves to v4.0.0.
+      - dependency-name: "go.yaml.in/yaml/v4"
     groups:
       go-modules:
         patterns: ["*"]
