@@ -277,8 +277,15 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 	return nil, lastErr
 }
 
+// statusError describes an unusable response. The message ends up in a status
+// condition, so it names the likely cause of a 403 that is not a rate limit.
 func statusError(resp *http.Response) error {
-	return &ghapi.StatusError{Code: resp.StatusCode, Message: "workflow fetcher: " + resp.Status}
+	msg := "workflow fetcher: " + resp.Status
+	if resp.StatusCode == http.StatusForbidden &&
+		resp.Header.Get("Retry-After") == "" && resp.Header.Get("X-RateLimit-Remaining") != "0" {
+		msg += ", the token may lack contents:read (see docs/runbook.md)"
+	}
+	return &ghapi.StatusError{Code: resp.StatusCode, Message: msg}
 }
 
 // isCommitSHA reports whether ref is a full SHA-1 or SHA-256 object name, as

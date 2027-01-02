@@ -10,6 +10,7 @@ spec:
     repository: my-repo
     labels: [self-hosted, linux, x64]
     auth:
+      # The token needs actions:read and contents:read on the repository.
       secretRef: { name: gh-token, key: token }
   target:
     arc:

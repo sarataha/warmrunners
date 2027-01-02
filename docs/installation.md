@@ -11,9 +11,12 @@ project [README](../README.md).
   - [Actions Runner Controller (ARC)](https://github.com/actions/actions-runner-controller), or
   - [GARM](https://github.com/cloudbase/garm) with the
     [garm-operator](https://github.com/mercedes-benz/garm-operator).
-- A GitHub personal access token or GitHub App with `actions:read` and
-  `contents:read` on every repository a `WarmRunnerPolicy` will reference. The
-  predictor and activity signals, which are on by default, read workflow files.
+- A GitHub token with `actions:read` and `contents:read` on every repository a
+  `WarmRunnerPolicy` will reference. For a fine-grained personal access token or
+  a GitHub App, set **Actions** and **Contents** to read-only. A classic personal
+  access token needs the `repo` scope for private repositories. `contents:read`
+  is for workflow files, which the predictor and activity signals read. Both are
+  on by default.
 - `kubectl` 1.28+. The Helm method also needs `helm` 3.14+ (OCI registry support).
 
 ## Methods
@@ -142,7 +145,8 @@ Confirm both CRDs are registered.
 kubectl get crd warmrunnerpolicies.autoscaling.warmrunners.io githubapps.autoscaling.warmrunners.io
 ```
 
-Create a GitHub token Secret and a sample policy:
+Create a Secret with a token that has the [required permissions](#prerequisites), and a
+sample policy:
 
 ```sh
 kubectl create secret generic gh-token \
@@ -162,6 +166,8 @@ In dry-run mode the controller leaves the applied floor unchanged.
 `PREDICTED` shows only the predictor's contribution.
 
 ## Upgrade
+
+Read the [upgrade guide](upgrade.md) for your version first.
 
 Helm:
 

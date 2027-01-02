@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -524,5 +525,34 @@ func TestWorkflowFetcher_CommitSHAFetchedOncePerToken(t *testing.T) {
 	}
 	if b, err := f.Fetch(context.Background(), "o", "r", "p.yml", sha, "denied"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("other token got %q, %v; want ErrNotFound", b, err)
+	}
+}
+
+// A 403 that is not a rate limit most likely means a missing permission, and the
+// message, which ends up in a status condition, says so.
+func TestWorkflowFetcher_ForbiddenNamesPermission(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header, value string
+		status        int
+		want          bool
+	}{
+		"no permission":   {status: http.StatusForbidden, want: true},
+		"quota exhausted": {status: http.StatusForbidden, header: "X-RateLimit-Remaining", value: "0"},
+		"secondary limit": {status: http.StatusForbidden, header: "Retry-After", value: "1"},
+		"server error":    {status: http.StatusBadGateway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set(tc.header, tc.value)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			_, err := newTestFetcher(t, srv, &recordingTimer{}).Fetch(context.Background(), "o", "r", "p.yml", "main", "tok")
+			if err == nil || strings.Contains(err.Error(), "contents:read") != tc.want {
+				t.Fatalf("err = %v, want it to name contents:read: %v", err, tc.want)
+			}
+		})
 	}
 }

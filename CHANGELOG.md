@@ -6,6 +6,13 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Before you upgrade
+- Check that every policy's GitHub token has `contents:read` as well as
+  `actions:read`. The install guide used to ask only for `actions:read`. Without
+  `contents:read` on a private repository, the floor can rise and then not drop,
+  and `PredictorAvailable` and `ActivityAvailable` are False with a message that
+  names the permission. See the [upgrade guide](docs/upgrade.md).
+
 ### Added
 - E2E specs that read `minRunners` back from a live `AutoscalingRunnerSet`, and a
   `run-warmrunners` skill for coding agents. `make test-e2e` now needs `GITHUB_TOKEN`.
@@ -22,8 +29,7 @@ All notable changes to this project are documented here. Format follows
   backend maximum still apply. `PredictorAvailable` or `ActivityAvailable` shows
   the failure, and is removed when the signal is turned off. A read that keeps
   failing holds the floor up. A workflow file that is missing or can't be parsed
-  does not. Check that your token has `contents:read` as well as `actions:read`
-  before upgrading: without it, GitHub can refuse workflow files with a 403.
+  does not.
 - Cached GitHub responses are no longer shared between policies that use
   different tokens.
 - The predictor's listing cache no longer grows without limit.

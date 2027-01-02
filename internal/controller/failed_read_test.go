@@ -276,8 +276,12 @@ func TestReconcile_DisablingFailedSignalReleasesFloor(t *testing.T) {
 		if h.minRunners() != 9 {
 			t.Fatalf("minRunners = %d, want 9 held", h.minRunners())
 		}
-		checkCondition(t, st, "PredictorAvailable", metav1.ConditionFalse)
-		checkCondition(t, st, "ActivityAvailable", metav1.ConditionFalse)
+		for _, name := range []string{"PredictorAvailable", "ActivityAvailable"} {
+			checkCondition(t, st, name, metav1.ConditionFalse)
+			if c := findCondition(st.Conditions, name); c == nil || !strings.Contains(c.Message, "contents:read") {
+				t.Errorf("%s = %+v, want a message that names the missing permission", name, c)
+			}
+		}
 
 		var pol v1alpha1.WarmRunnerPolicy
 		if err := h.cl.Get(context.Background(), types.NamespacedName{Name: "p", Namespace: "default"}, &pol); err != nil {

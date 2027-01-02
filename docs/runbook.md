@@ -26,7 +26,7 @@ kubectl get secret <auth.secretRef.name> -o jsonpath='{.data.token}' | base64 -d
 ```
 
 - Token revoked or rotated → replace Secret, picked up on next poll.
-- Token missing `actions:read` or `contents:read` → reissue with correct scope.
+- Token missing `actions:read` → reissue with correct scope.
 - Prefix not `ghp_`/`ghs_`/`github_pat_` → file truncated; recreate the Secret.
 
 ## `PredictorAvailable=False` or `ActivityAvailable=False`
@@ -39,7 +39,7 @@ kubectl get wrp <name> -o jsonpath='{.status.conditions}' | jq '.[] | select(.st
 curl ... /metrics | grep rate_limit
 ```
 
-- `403` on a workflow file → token missing `contents:read`; reissue with correct scope.
+- `the token may lack contents:read` → give the token `contents:read` on the policy's repository (fine-grained token or App: **Contents: Read-only**), or replace the Secret. Picked up on next poll.
 - `403` or `429` on everything → quota exhausted, see the next section.
 - To let the floor drop before the read works again → set `spec.predictor.enabled` or `spec.activity.enabled` to `false`, or lower `spec.floor.max`.
 
