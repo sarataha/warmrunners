@@ -25,7 +25,7 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "GitHub API quota low on {{ $labels.source }}"
-            description: "< 500 requests left in the current window. Raise pollInterval, lower maxRunsPerPoll, or split policies across tokens. See docs/rate-limits.md."
+            description: "< 500 requests left in the current window. Raise pollInterval or split policies across tokens. See docs/rate-limits.md."
 
         - alert: WarmrunnersGitHubRateLimitExhausted
           expr: min by (source) (warmrunners_github_rate_limit_remaining) == 0

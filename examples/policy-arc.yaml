@@ -26,12 +26,13 @@ spec:
   queueRule:
     pollInterval: 30s
     cooldown: 2m
-  # spec.predictor — codebase-aware Predictor (v0.2.0). Optional; omit to disable.
+  # spec.predictor — codebase-aware Predictor (v0.2.0). On by default; set
+  # enabled: false to disable. workflowRefreshInterval and maxRunsPerPoll are
+  # accepted but have no effect yet.
   # predictor:
   #   enabled: true
-  #   workflowRefreshInterval: 5m
-  #   maxRunsPerPoll: 50
-  # spec.activity — activity-driven warm-floor signal (v0.3.0). Optional; omit to disable.
+  # spec.activity — activity-driven warm-floor signal (v0.3.0). On by default;
+  # set enabled: false to disable.
   # activity:
   #   enabled: true
   #   windowSeconds: 900

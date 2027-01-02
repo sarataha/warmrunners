@@ -40,7 +40,6 @@ date -r $(curl ... /metrics | awk '/rate_limit_reset/{print int($2)}')
 ```
 
 - Raise `spec.queueRule.pollInterval`.
-- Lower `spec.predictor.maxRunsPerPoll`.
 - Split policies across more tokens. See `docs/rate-limits.md`.
 
 ## Controller `OOMKilled`
