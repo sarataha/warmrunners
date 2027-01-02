@@ -1,6 +1,6 @@
 # Upgrade guide
 
-## v0.5.x → next release
+## v0.5.1 → v0.5.2
 
 **Before you upgrade, check that every policy's GitHub token has `contents:read`
 as well as `actions:read`.** Earlier install guides asked only for `actions:read`.

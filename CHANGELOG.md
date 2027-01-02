@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2027-01-02
+
 ### Before you upgrade
 - Check that every policy's GitHub token has `contents:read` as well as
   `actions:read`. The install guide used to ask only for `actions:read`. Without
@@ -22,6 +24,7 @@ All notable changes to this project are documented here. Format follows
   that the demand poller has just read, workflow files are fetched once per
   commit, and demand and activity listings keep their ETags between reconciles.
   Poll intervals and retries are unchanged.
+- Built with Go 1.27, controller-runtime v0.25.3 and Kubernetes client v0.37.4.
 
 ### Fixed
 - A failed predictor or activity read no longer lowers the floor, including one
@@ -236,7 +239,8 @@ All notable changes to this project are documented here. Format follows
 - Helm chart, published to GHCR as an OCI artifact.
 - Multi-arch container image (linux/amd64, linux/arm64) on GHCR.
 
-[Unreleased]: https://github.com/sarataha/warmrunners/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/sarataha/warmrunners/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/sarataha/warmrunners/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/sarataha/warmrunners/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/sarataha/warmrunners/compare/v0.4.0...v0.5.0
 [0.3.0]: https://github.com/sarataha/warmrunners/compare/v0.2.1...v0.3.0
