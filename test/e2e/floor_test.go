@@ -105,7 +105,12 @@ func floorSpecs() {
 			installedCRD = true
 			// Server-side, because the CRD is too large for the last-applied annotation.
 			kubectl("apply", "--server-side", "-f", runnerSetCRDURL)
-			kubectl("wait", "--for=condition=Established", "--timeout=60s", runnerSetCRD)
+			// Retried, because kubectl wait fails at once on a CRD that has no status yet.
+			Eventually(func() error {
+				_, err := utils.Run(exec.Command("kubectl", "wait", "--for=condition=Established",
+					"--timeout=5s", runnerSetCRD))
+				return err
+			}).Should(Succeed())
 		}
 
 		By("creating a runner set and a policy that targets it")
