@@ -13,6 +13,11 @@ cold-start and idle runners don't burn money overnight.
 
 ## How it works
 
+![Two timelines of a build followed by a deploy. Without warmrunners, a runner starts after the build and the deploy waits for it. With warmrunners, the runner starts during the build and the deploy begins right after it.](docs/images/prewarm.gif)
+
+The longer your runners take to start, the more this saves. If they already start
+in a few seconds, you probably don't need it.
+
 One CRD, `WarmRunnerPolicy`, per backend pool. The floor is the max of three
 signals; the strongest wins.
 
