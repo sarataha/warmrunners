@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # the controller under test polls this repo's workflow runs
 
 jobs:
   e2e:
@@ -33,4 +34,6 @@ jobs:
           install_only: true
 
       - name: Run e2e tests
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: make test-e2e
