@@ -137,7 +137,9 @@ func (g *WorkflowNeedsGraph) Predict(ctx context.Context, owner, repo, token str
 }
 
 // listActiveRuns issues one listing per active-status filter and unions the
-// results, capped at runsCap distinct run IDs.
+// results, capped at runsCap distinct run IDs. It always asks GitHub, even for
+// the listings that the demand poller has just read: a run that left "waiting"
+// since then would otherwise be in neither listing.
 //
 // A listing-level HTTP error is fatal: we cannot reason about which runs are
 // active and silently dropping all of them would understate predicted demand.
@@ -145,7 +147,7 @@ func (g *WorkflowNeedsGraph) listActiveRuns(ctx context.Context, owner, repo, to
 	seen := make(map[int64]struct{})
 	out := make([]runRef, 0, g.runsCap)
 	for _, status := range activeStatuses {
-		page, err := cachedGet[ghapi.RunsPage](ctx, g, ghapi.RunsURL(g.baseURL, owner, repo, status, 1), token)
+		page, err := cachedGet[ghapi.RunsPage](ctx, g, ghapi.RunsURL(g.baseURL, owner, repo, status, 1), token, false)
 		if err != nil {
 			return nil, fmt.Errorf("list runs (status=%s): %w", status, err)
 		}
@@ -326,7 +328,7 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 // (Workflows that set a custom `name:` will under-count materialization,
 // which over-warms rather than under-warms — bounded by floor.max.)
 func (g *WorkflowNeedsGraph) listJobs(ctx context.Context, owner, repo string, runID int64, token string) (map[string]struct{}, error) {
-	page, err := cachedGet[ghapi.JobsPage](ctx, g, ghapi.JobsURL(g.baseURL, owner, repo, runID, 1), token)
+	page, err := cachedGet[ghapi.JobsPage](ctx, g, ghapi.JobsURL(g.baseURL, owner, repo, runID, 1), token, true)
 	if err != nil {
 		return nil, err
 	}
@@ -338,16 +340,21 @@ func (g *WorkflowNeedsGraph) listJobs(ctx context.Context, owner, repo string, r
 	return out, nil
 }
 
-// cachedGet reads and decodes a listing. A response already read in this
-// reconcile, usually by the demand poller, is reused without a request.
+// cachedGet reads and decodes a listing. With reuse, a response already read in
+// this reconcile, usually by the demand poller, is returned without a request.
 // Otherwise the GET is conditional when we hold an ETag for this token and
 // URL, and a 304 returns the cached value without using primary rate limit.
-func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token string) (T, error) {
+func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token string, reuse bool) (T, error) {
 	var out T
-	if v, ok := ghapi.PassValue(ctx, token, u); ok {
-		if page, ok := v.(T); ok {
-			return page, nil
-		}
+	// The demand poller's response is at least as new as our own.
+	entry, fresh := ghapi.PassValue(ctx, token, u)
+	reuse = reuse && fresh
+	if entry.ETag == "" && !reuse {
+		entry, _ = g.listCache.Get(token, u)
+	}
+	cached, ok := entry.Value.(T)
+	if ok && reuse {
+		return cached, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -360,8 +367,6 @@ func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token strin
 	if tok := strings.TrimSpace(token); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	entry, _ := g.listCache.Get(token, u)
-	cached, ok := entry.Value.(T)
 	if ok {
 		req.Header.Set("If-None-Match", entry.ETag)
 	}
@@ -381,7 +386,8 @@ func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token strin
 		if err := json.Unmarshal(body, &out); err != nil {
 			return out, fmt.Errorf("decode %s: %w", u, err)
 		}
-		g.listCache.Put(token, u, ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: out})
+		entry = ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: out}
+		g.listCache.Put(token, u, entry)
 	case http.StatusNotModified:
 		if !ok {
 			return out, fmt.Errorf("304 with no cached payload for %s", u)
@@ -390,7 +396,7 @@ func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token strin
 	default:
 		return out, &ghapi.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("GET %s: %s", u, resp.Status)}
 	}
-	ghapi.SetPassValue(ctx, token, u, out)
+	ghapi.SetPassValue(ctx, token, u, entry)
 	return out, nil
 }
 

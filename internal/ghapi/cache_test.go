@@ -32,10 +32,10 @@ func TestCache_SeparatesTokensAndEvictsOldest(t *testing.T) {
 }
 
 func TestPass_SharesWithinOnePassAndToken(t *testing.T) {
-	SetPassValue(context.Background(), "a", "u", 1) // no pass: no effect
+	SetPassValue(context.Background(), "a", "u", CacheEntry{Value: 1}) // no pass: no effect
 	ctx := WithPass(context.Background())
-	SetPassValue(ctx, "a", "u", 1)
-	if v, ok := PassValue(ctx, "a", "u"); !ok || v != 1 {
+	SetPassValue(ctx, "a", "u", CacheEntry{Value: 1})
+	if v, ok := PassValue(ctx, "a", "u"); !ok || v.Value != 1 {
 		t.Fatalf("PassValue = %v, %v; want 1, true", v, ok)
 	}
 	if _, ok := PassValue(ctx, "b", "u"); ok {
@@ -49,10 +49,10 @@ func TestPass_SharesWithinOnePassAndToken(t *testing.T) {
 func TestPass_DropsResponsesReadBeforeALongWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := WithPass(context.Background())
-		SetPassValue(ctx, "a", "u", 1)
+		SetPassValue(ctx, "a", "u", CacheEntry{ETag: "e", Value: 1})
 		time.Sleep(passMaxAge + time.Second)
-		if _, ok := PassValue(ctx, "a", "u"); ok {
-			t.Fatal("reused a response older than passMaxAge")
+		if e, fresh := PassValue(ctx, "a", "u"); fresh || e.ETag != "e" {
+			t.Fatalf("PassValue = %+v, %v; want an old entry that can only revalidate", e, fresh)
 		}
 	})
 }

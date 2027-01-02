@@ -274,8 +274,8 @@ func rateLimitDelay(resp *http.Response, now time.Time) (time.Duration, bool) {
 // copied into out without re-parsing the body. A response already read in this
 // reconcile is reused without a request.
 func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
-	if v, ok := ghapi.PassValue(ctx, p.token, u); ok {
-		return copyCached(u, v, out)
+	if entry, fresh := ghapi.PassValue(ctx, p.token, u); fresh {
+		return copyCached(u, entry.Value, out)
 	}
 	// Hold the entry across the request: another reconcile may evict it from
 	// the shared cache before GitHub replies 304.
@@ -293,7 +293,7 @@ func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
 		if err := copyCached(u, entry.Value, out); err != nil {
 			return err
 		}
-		ghapi.SetPassValue(ctx, p.token, u, entry.Value)
+		ghapi.SetPassValue(ctx, p.token, u, entry)
 		return nil
 	}
 
@@ -306,9 +306,9 @@ func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
 	}
 
 	// Cache the parsed value + ETag for subsequent conditional requests.
-	value := reflect.ValueOf(out).Elem().Interface()
-	p.cache.Put(p.token, u, ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: value})
-	ghapi.SetPassValue(ctx, p.token, u, value)
+	entry = ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: reflect.ValueOf(out).Elem().Interface()}
+	p.cache.Put(p.token, u, entry)
+	ghapi.SetPassValue(ctx, p.token, u, entry)
 	return nil
 }
 
@@ -405,7 +405,7 @@ func (p *GitHubRESTPoller) CurrentDemand(ctx context.Context, owner, repository 
 	// jobs call per run, times pagination). ETag conditional requests (see get)
 	// cut quota burn on slow-moving queues, but a very busy repo with many
 	// distinct runs still fans out. Within a reconcile the predictor reuses
-	// these responses (see ghapi.WithPass).
+	// the jobs responses (see ghapi.WithPass).
 	var snap Snapshot
 	for _, status := range []string{"queued", "in_progress"} {
 		runIDs, err := p.listRunIDs(ctx, owner, repository, status)

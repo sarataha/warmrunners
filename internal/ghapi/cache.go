@@ -98,11 +98,11 @@ const passMaxAge = time.Minute
 // pass holds the responses already read during one reconcile.
 type pass struct {
 	mu     sync.Mutex
-	values map[cacheKey]passValue
+	values map[cacheKey]passEntry
 }
 
-type passValue struct {
-	value  any
+type passEntry struct {
+	entry  CacheEntry
 	readAt time.Time
 }
 
@@ -110,32 +110,30 @@ type passValue struct {
 // with the same token under it share a single successful response. Failures are
 // not shared, so each client keeps its own retry behavior.
 func WithPass(ctx context.Context) context.Context {
-	return context.WithValue(ctx, passContextKey{}, &pass{values: make(map[cacheKey]passValue)})
+	return context.WithValue(ctx, passContextKey{}, &pass{values: make(map[cacheKey]passEntry)})
 }
 
-// PassValue returns the response already read for url in this pass, if any.
-func PassValue(ctx context.Context, token, url string) (any, bool) {
+// PassValue returns the response read for url in this pass, or a zero entry.
+// Only a fresh one can stand in for a request. Any other can still revalidate.
+func PassValue(ctx context.Context, token, url string) (entry CacheEntry, fresh bool) {
 	p, ok := ctx.Value(passContextKey{}).(*pass)
 	if !ok {
-		return nil, false
+		return CacheEntry{}, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	v, ok := p.values[newCacheKey(token, url)]
-	if !ok || time.Since(v.readAt) > passMaxAge {
-		return nil, false
-	}
-	return v.value, true
+	return v.entry, ok && time.Since(v.readAt) <= passMaxAge
 }
 
 // SetPassValue records a successful response for the rest of the pass. It does
 // nothing when ctx has no pass.
-func SetPassValue(ctx context.Context, token, url string, value any) {
+func SetPassValue(ctx context.Context, token, url string, entry CacheEntry) {
 	p, ok := ctx.Value(passContextKey{}).(*pass)
 	if !ok {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.values[newCacheKey(token, url)] = passValue{value: value, readAt: time.Now()}
+	p.values[newCacheKey(token, url)] = passEntry{entry: entry, readAt: time.Now()}
 }

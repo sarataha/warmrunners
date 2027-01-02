@@ -36,11 +36,16 @@ See [GitHub's rate limits](https://docs.github.com/en/rest/using-the-rest-api/ra
 
 With the predictor and activity sampler enabled, a reconcile sends:
 
-- 5 run listings, one per status
+- 7 run listings, one per status, with `queued` and `in_progress` read twice
 - 1 listing of recently created runs
 - 1 jobs request per active run
 - 1 workflow file request per commit and file that it has not read before with
   that token
+
+The demand poller and the predictor share the jobs responses. The predictor
+reads `queued` and `in_progress` again, because a run that changes status during
+the reconcile would otherwise be missed. It sends the ETag that the demand
+poller has just received, so an unchanged listing is free.
 
 Listings return up to 100 entries. The demand poller requests further pages of
 `queued` and `in_progress` runs, and of their jobs, when a page is full.
@@ -55,8 +60,8 @@ At the default 30s interval:
 
 | Policy | Requests per hour | Counted against the quota |
 |---|---|---|
-| No active runs | 720 | 12 |
-| 3 active runs that do not change | 1,080 | 12 |
+| No active runs | 960 | 12 |
+| 3 active runs that do not change | 1,320 | 12 |
 
 A busy repository costs more: each run that starts, finishes or changes
 status changes the listings it appears in, and each job that starts or

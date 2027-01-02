@@ -58,8 +58,8 @@ type fakeGitHub struct {
 }
 
 type ghCall struct {
-	url, auth, ifNoneMatch string
-	status                 int
+	url, auth, ifNoneMatch, etag string
+	status                       int
 }
 
 func (g *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -83,7 +83,7 @@ func (g *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 			_, _ = rec.WriteString(body)
 		}
 	}
-	g.calls = append(g.calls, ghCall{url: req.URL.String(), auth: auth, ifNoneMatch: inm, status: rec.Code})
+	g.calls = append(g.calls, ghCall{url: req.URL.String(), auth: auth, ifNoneMatch: inm, etag: rec.Header().Get("ETag"), status: rec.Code})
 	return rec.Result(), nil
 }
 
@@ -161,6 +161,24 @@ func describe(calls []ghCall) string {
 	}
 	sort.Strings(lines)
 	return strings.Join(lines, "\n")
+}
+
+// checkOwnData fails if calls use another token, or an ETag that GitHub issued
+// during earlier calls, which were made with another token.
+func checkOwnData(t *testing.T, calls, earlier []ghCall, token string) {
+	t.Helper()
+	foreign := make(map[string]bool)
+	for _, c := range earlier {
+		foreign[c.etag] = true
+	}
+	for _, c := range calls {
+		if c.auth != "Bearer "+token || (c.ifNoneMatch != "" && foreign[c.ifNoneMatch]) {
+			t.Errorf("%s: Authorization=%q If-None-Match=%q, want only %s and its own ETags", c.url, c.auth, c.ifNoneMatch, token)
+		}
+	}
+	if charged(calls) != charged(earlier) {
+		t.Errorf("%d charged calls, want %d as on a cold start", charged(calls), charged(earlier))
+	}
 }
 
 type callsHarness struct {
@@ -249,7 +267,7 @@ func (h *callsHarness) checkDecision(st v1alpha1.WarmRunnerPolicyStatus) {
 func TestReconcile_GitHubCallsForTwoReconciles(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newCallsHarness(t, map[string]string{"p": "tok"})
-		for i, want := range []struct{ sent, charged int }{{10, 10}, {9, 0}} {
+		for i, want := range []struct{ sent, charged int }{{12, 10}, {11, 0}} {
 			calls, st := h.reconcile("p")
 			t.Logf("reconcile %d: %d sent, %d charged\n%s", i+1, len(calls), charged(calls), describe(calls))
 			h.checkDecision(st)
@@ -279,11 +297,7 @@ func TestReconcile_ChangedTokenStartsCold(t *testing.T) {
 		if len(calls) != len(first) {
 			t.Errorf("%d calls after the token changed, want %d as on a cold start", len(calls), len(first))
 		}
-		for _, c := range calls {
-			if c.auth != "Bearer new" || c.ifNoneMatch != "" {
-				t.Errorf("%s: Authorization=%q If-None-Match=%q, want the new token and no old ETag", c.url, c.auth, c.ifNoneMatch)
-			}
-		}
+		checkOwnData(t, calls, first, "new")
 	})
 }
 
@@ -295,11 +309,7 @@ func TestReconcile_TokensDoNotShareCachedData(t *testing.T) {
 		if len(second) != len(first) {
 			t.Errorf("policy b made %d calls, want %d: it must not reuse policy a's data", len(second), len(first))
 		}
-		for _, c := range second {
-			if c.auth != "Bearer tok-b" || c.ifNoneMatch != "" {
-				t.Errorf("%s: Authorization=%q If-None-Match=%q, want policy b's token and no ETag", c.url, c.auth, c.ifNoneMatch)
-			}
-		}
+		checkOwnData(t, second, first, "tok-b")
 	})
 }
 
