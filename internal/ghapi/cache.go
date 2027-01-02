@@ -106,9 +106,11 @@ type passEntry struct {
 	readAt time.Time
 }
 
-// WithPass returns a context for one reconcile. Clients that read the same URL
-// with the same token under it share a single successful response. Failures are
-// not shared, so each client keeps its own retry behavior.
+// WithPass returns a context for one reconcile. Under it, a client may reuse a
+// successful response that another has read for the same URL and token. The
+// demand poller only provides responses and never reuses one, because a run that
+// starts during a poll must have its jobs read again. Failures are not shared,
+// so each client keeps its own retry behavior.
 func WithPass(ctx context.Context) context.Context {
 	return context.WithValue(ctx, passContextKey{}, &pass{values: make(map[cacheKey]passEntry)})
 }

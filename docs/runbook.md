@@ -41,7 +41,7 @@ curl ... /metrics | grep rate_limit
 
 - `the token may lack contents:read` → give the token `contents:read` on the policy's repository (fine-grained token or App: **Contents: Read-only**), or replace the Secret. Picked up on next poll.
 - Same message, but the token has `contents:read` → GitHub is probably throttling (a secondary rate limit can be a plain `403`). Wait for the next polls; if it persists, raise `spec.queueRule.pollInterval`.
-- `403` or `429` on everything → check `warmrunners_github_rate_limit_remaining`. At `0` the quota is exhausted, see the next section. Otherwise a `403` means the token is missing `actions:read`.
+- `403` or `429` on everything → check `warmrunners_github_rate_limit_remaining`. At `0` the quota is exhausted, see the next section. Otherwise the token is missing `actions:read`, or GitHub is throttling: that clears by itself, a missing permission does not.
 - To let the floor drop before the read works again → set `spec.predictor.enabled` or `spec.activity.enabled` to `false`, or lower `spec.floor.max`.
 
 ## `warmrunners_github_rate_limit_remaining` near zero

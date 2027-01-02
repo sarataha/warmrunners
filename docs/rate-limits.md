@@ -58,9 +58,10 @@ listing of recent runs every 5 minutes, when the start of that query moves.
 
 Two kinds of workflow file are charged again although nothing changed:
 
-- A file that returns 404, on every reconcile while its run is active or recent.
-  Runs that GitHub manages itself, such as CodeQL default setup, can have a path
-  that is not a file in the repository.
+- A file that can't be read, on every reconcile and for each active or recent run
+  that uses it. Examples are a 403 because the token lacks `contents:read`, and a
+  404 for a run that GitHub manages itself, such as CodeQL default setup, whose
+  path may not be a file in the repository.
 - A file pushed out of the cache, which holds 256 files for all policies.
 
 At the default 30s interval:
