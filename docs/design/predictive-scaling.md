@@ -27,8 +27,12 @@ matrices are skipped when their demand cannot be resolved statically.
 
 ## Cost and failures
 
-Conditional requests reuse cached responses when GitHub returns 304.
-The predictor and activity sampler share an in-memory workflow fetcher.
+The predictor reuses the run and job listings that the demand poller read in
+the same reconcile. Other listings are conditional requests, which reuse the
+cached response when GitHub returns 304. The predictor and activity sampler
+share an in-memory workflow fetcher. It fetches a file once per commit,
+because a file at a commit SHA cannot change. All caches are kept apart by
+token. See [API usage](../rate-limits.md) for the resulting cost.
 The controller does not currently apply `workflowRefreshInterval` as a
 separate refresh timer.
 

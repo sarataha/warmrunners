@@ -15,6 +15,10 @@ created in the preceding `activity.windowSeconds` (900 seconds by default,
 60–7200 allowed). It scans up to 50 runs by default. Each sample recomputes
 the window from GitHub data, so a manager restart needs no persisted timer.
 
+The query rounds the start of the window down to five minutes, then the
+sampler drops runs created before the exact start. Consecutive samples
+therefore send the same URL, and GitHub can answer 304 when nothing changed.
+
 ## Event and actor filters
 
 Pushes, pull requests, pull request target events, review comments and

@@ -10,6 +10,17 @@ All notable changes to this project are documented here. Format follows
 - E2E specs that read `minRunners` back from a live `AutoscalingRunnerSet`, and a
   `run-warmrunners` skill for coding agents. `make test-e2e` now needs `GITHUB_TOKEN`.
 
+### Changed
+- Fewer GitHub API calls per reconcile. The predictor reuses listings that the
+  demand poller has just read, workflow files are fetched once per commit, and
+  demand and activity listings keep their ETags between reconciles. Floor
+  decisions, poll intervals and retries are unchanged.
+
+### Fixed
+- Cached GitHub responses are no longer shared between policies that use
+  different tokens.
+- The predictor's listing cache no longer grows without limit.
+
 ## [0.5.1] - 2026-12-20
 
 ### Fixed
