@@ -709,3 +709,26 @@ func TestPredict_AuthorizationHeader_OmittedWhenTokenEmpty(t *testing.T) {
 		t.Fatalf("Authorization should be empty on all paths; runs=%q jobs=%q contents=%q", runs, jobs, contents)
 	}
 }
+
+// The predictor asks for 100 entries to share the demand poller's responses but
+// must keep predicting from the first 30, as it did with GitHub's default page.
+func TestPredict_ReadsOnlyDefaultPageOfListing(t *testing.T) {
+	fs := newFakeServer(t)
+	runs := make([]runRef, 0, 40)
+	for i := range 40 {
+		runs = append(runs, runRef{ID: int64(i + 1), Path: ".github/workflows/two_stage.yml", HeadSHA: "deadbeef"})
+	}
+	fs.servePerStatusRuns(t, runs)
+	fs.handle("/repos/o/r/actions/runs/", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(jobsListJSON("stage1")))
+	})
+	fs.serveYAML(".github/workflows/two_stage.yml", loadTestdata(t, "two_stage.yml"))
+
+	pred, err := newGraph(t, fs, 0).Predict(context.Background(), "o", "r", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pred.PerLabelSet[LabelSetKey([]string{"self-hosted", "gpu"})]; got != 30 {
+		t.Fatalf("predicted %d jobs, want 30", got)
+	}
+}

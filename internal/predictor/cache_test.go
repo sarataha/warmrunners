@@ -498,3 +498,31 @@ func TestWorkflowFetcher_AcceptHeader(t *testing.T) {
 		t.Fatalf("Accept = %q", accept)
 	}
 }
+
+// A file at a commit SHA never changes, so it is fetched once per token.
+func TestWorkflowFetcher_CommitSHAFetchedOncePerToken(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		if r.Header.Get("Authorization") != "Bearer allowed" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte("private"))
+	}))
+	defer srv.Close()
+
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	f := newTestFetcher(t, srv, &recordingTimer{})
+	for range 3 {
+		if b, err := f.Fetch(context.Background(), "o", "r", "p.yml", sha, "allowed\n"); err != nil || string(b) != "private" {
+			t.Fatalf("Fetch = %q, %v", b, err)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("server calls = %d, want 1", got)
+	}
+	if b, err := f.Fetch(context.Background(), "o", "r", "p.yml", sha, "denied"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other token got %q, %v; want ErrNotFound", b, err)
+	}
+}
