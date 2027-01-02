@@ -14,12 +14,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sarataha/warmrunners/internal/ghapi"
 )
 
 const (
 	statusQueued = "queued"
 	etagABC      = `"abc"`
 )
+
+// cachedETag returns the ETag that the poller holds for u.
+func (p *GitHubRESTPoller) cachedETag(u string) string {
+	entry, _ := p.cache.Get(p.token, u)
+	return entry.ETag
+}
 
 // TestGitHubRESTPoller_SendsUserAgent verifies every outgoing request carries a
 // User-Agent matching "warmrunners/<version>".
@@ -609,10 +617,8 @@ func TestGitHubRESTPoller_CacheTypeMismatchFailsSoft(t *testing.T) {
 	u := srv.URL + "/something"
 	// Seed the cache with an ETag and a parsed value of the WRONG type (jobsResp)
 	// while the caller below asks for *runsResp.
-	cachedWrong := &jobsResp{TotalCount: 7}
-	p.mu.Lock()
-	p.cache[u] = cacheEntry{etag: `"x"`, parsed: cachedWrong}
-	p.mu.Unlock()
+	cachedWrong := jobsResp{TotalCount: 7}
+	p.cache.Put("tok", u, ghapi.CacheEntry{ETag: `"x"`, Value: cachedWrong})
 
 	var out runsResp
 	err := p.get(context.Background(), u, &out)
@@ -657,5 +663,33 @@ func TestGitHubRESTPoller_SendsAuthHeader(t *testing.T) {
 	}
 	if gotAuth != "Bearer secret-token" {
 		t.Fatalf("Authorization = %q, want %q", gotAuth, "Bearer secret-token")
+	}
+}
+
+// A run can start between the two listings and appear in both. Its jobs must be
+// read again, even within one reconcile, or its job counts as queued twice.
+func TestGitHubRESTPoller_RunStartingMidPollIsReadAgain(t *testing.T) {
+	jobReads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/actions/runs") {
+			_ = json.NewEncoder(w).Encode(runsBody(1))
+			return
+		}
+		jobReads++
+		status := statusQueued
+		if jobReads > 1 {
+			status = "in_progress"
+		}
+		_ = json.NewEncoder(w).Encode(jobsBody(job(status, "self-hosted")))
+	}))
+	defer srv.Close()
+
+	ctx := ghapi.WithPass(context.Background())
+	snap, err := NewGitHubRESTPoller(srv.URL, "tok").CurrentDemand(ctx, "org", "repo", []string{"self-hosted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Queued != 1 || snap.Running != 1 {
+		t.Fatalf("snap = %+v, want {Queued:1 Running:1}", snap)
 	}
 }

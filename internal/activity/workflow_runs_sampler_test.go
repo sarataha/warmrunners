@@ -392,13 +392,38 @@ func TestSample_QueryShape_CreatedSince(t *testing.T) {
 	mu.Lock()
 	q := capturedQuery
 	mu.Unlock()
-	wantSince := now.Add(-10 * time.Minute).Format(time.RFC3339)
-	// url-encoded form: created=%3E2026-01-02T02:54:05Z
+	// The exact window starts at 02:54:05. The query rounds it down so that
+	// consecutive polls share a URL; TestSample_RoundedQueryKeepsExactWindow
+	// covers the runs in between.
+	wantSince := time.Date(2026, 1, 2, 2, 50, 0, 0, time.UTC).Format(time.RFC3339)
 	if !strings.Contains(q, "created=%3E"+url.QueryEscape(wantSince)) {
 		t.Fatalf("query %q missing created=>%s", q, wantSince)
 	}
 	if !strings.Contains(q, "per_page=100") {
 		t.Fatalf("query %q missing per_page=100", q)
+	}
+}
+
+// Rounding the query must not widen the window: GitHub can now return runs that
+// are too old, and the sampler drops them.
+func TestSample_RoundedQueryKeepsExactWindow(t *testing.T) {
+	fs := newFakeServer(t)
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	start := now.Add(-10 * time.Minute)
+	fs.setYAML(simpleWorkflowPath, loadPredictorTestdata(t, "simple.yml"))
+	fs.setRuns([]map[string]interface{}{
+		run(1, "push", simpleWorkflowPath, "sha", "alice", "User", "User", start.Add(time.Second)),
+		run(2, "push", simpleWorkflowPath, "sha", "alice", "User", "User", start),
+		run(3, "push", simpleWorkflowPath, "sha", "alice", "User", "User", start.Add(-time.Minute)),
+	})
+	s := newSampler(t, fs, 0).withNow(fixedNow(now))
+	got, err := s.Sample(context.Background(), "o", "r", "", 10*time.Minute, nil)
+	if err != nil {
+		t.Fatalf("Sample: %v", err)
+	}
+	key := predictor.LabelSetKey([]string{"ubuntu-latest"})
+	if got.PerLabelSet[key] != 1 {
+		t.Fatalf("PerLabelSet = %v, want only the run inside the exact window", got.PerLabelSet)
 	}
 }
 

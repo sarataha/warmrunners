@@ -59,7 +59,8 @@ type Prediction struct {
 // be safe for concurrent calls unless the implementation says so. Predict is
 // expected to be read-only with respect to GitHub and to return promptly
 // (sub-second under cache hits); errors are returned verbatim so the caller
-// can surface them as a condition without retry coupling.
+// can surface them as a condition without retry coupling. Alongside an error
+// the Prediction holds what could be read, so its counts may be too low.
 type Predictor interface {
 	Predict(ctx context.Context, owner, repository, token string) (Prediction, error)
 }

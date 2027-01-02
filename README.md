@@ -40,6 +40,7 @@ helm install warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
 ```
 
 Then create a `Secret` with a GitHub token and a `WarmRunnerPolicy` (see [`examples/`](examples/)).
+The token needs `actions:read` and `contents:read` on the policy's repository.
 
 Other methods (raw YAML, Flux, Argo CD, source) and a verification walkthrough
 live in [`docs/installation.md`](docs/installation.md).

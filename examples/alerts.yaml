@@ -25,7 +25,7 @@ spec:
           labels: { severity: warning }
           annotations:
             summary: "GitHub API quota low on {{ $labels.source }}"
-            description: "< 500 requests left in the current window. Raise pollInterval, lower maxRunsPerPoll, or split policies across tokens. See docs/rate-limits.md."
+            description: "< 500 requests left in the current window. Raise pollInterval, or split policies across tokens with separate quotas. Tokens of one user share a quota. See docs/rate-limits.md."
 
         - alert: WarmrunnersGitHubRateLimitExhausted
           expr: min by (source) (warmrunners_github_rate_limit_remaining) == 0
@@ -33,7 +33,7 @@ spec:
           labels: { severity: critical }
           annotations:
             summary: "GitHub API quota exhausted on {{ $labels.source }}"
-            description: "Floor is frozen at last value until the quota window resets at `warmrunners_github_rate_limit_reset_seconds`."
+            description: "The floor does not drop until the quota window resets at `warmrunners_github_rate_limit_reset_seconds`."
 
         - alert: WarmrunnersDryRunSkipping
           expr: sum by (policy) (rate(warmrunners_dry_run_skipped_patches_total[15m])) > 0

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sarataha/warmrunners/internal/ghapi"
 	"github.com/sarataha/warmrunners/internal/predictor"
 	"github.com/sarataha/warmrunners/internal/predictor/workflow"
 	"github.com/sarataha/warmrunners/internal/version"
@@ -21,6 +22,15 @@ import (
 // `internal/predictor.DefaultRunsCap` deliberately — the predictor and the
 // sampler each scan up to this many runs per poll, sharing the YAML cache.
 const DefaultRunsCap = 50
+
+// createdStep is the granularity of the created filter sent to GitHub. Sending
+// the exact window start would change the URL on every poll, so its ETag could
+// never match. Runs between the rounded and the exact start are dropped here.
+const createdStep = 5 * time.Minute
+
+// listCacheEntries bounds the runs-listing cache. Each repository and window
+// has one live URL at a time.
+const listCacheEntries = 256
 
 // allowedEvents are the workflow_run.event values that count as human CI
 // signal. Anything outside this set is dropped via the event filter. The list
@@ -73,6 +83,7 @@ type WorkflowRunsSampler struct {
 	userAgent  string
 	baseURL    string
 	now        func() time.Time
+	listCache  *ghapi.Cache
 
 	hooks Hooks
 }
@@ -98,6 +109,7 @@ func NewWorkflowRunsSampler(httpClient *http.Client, fetcher predictor.WorkflowF
 		userAgent:  "warmrunners/" + version.Version,
 		baseURL:    "https://api.github.com",
 		now:        time.Now,
+		listCache:  ghapi.NewCache(listCacheEntries),
 	}
 }
 
@@ -154,7 +166,9 @@ type runsListResponse struct {
 //   - Listing-level HTTP / decode error → (Sample{}, err). Hooks not called.
 //     The reconciler surfaces this as ActivityAvailable=False.
 //   - Per-run YAML fetch error → drop that run only, fire OnYAMLFetch("error"),
-//     other runs still contribute. The call still returns nil error.
+//     other runs still contribute. If the read failed (see ghapi.ReadFailed)
+//     the Sample comes with an error, because it may be too low. A missing
+//     file is not an error, so that it can't hold the floor up forever.
 //   - Per-run parse error → drop that run only, no hook (the underlying YAML
 //     either parses or it doesn't; further granularity would be noise).
 func (s *WorkflowRunsSampler) Sample(
@@ -170,6 +184,7 @@ func (s *WorkflowRunsSampler) Sample(
 		return Sample{}, err
 	}
 
+	var failed ghapi.RunErrors
 	scanned := 0
 	for _, run := range runs {
 		if scanned >= s.runsCap {
@@ -188,10 +203,10 @@ func (s *WorkflowRunsSampler) Sample(
 			continue
 		}
 
-		s.contributeRun(ctx, owner, repo, token, run, out.PerLabelSet)
+		failed.Add(run.ID, s.contributeRun(ctx, owner, repo, token, run, out.PerLabelSet))
 		scanned++
 	}
-	return out, nil
+	return out, failed.Err()
 }
 
 // fetchRunsList issues the single workflow_runs query with the
@@ -199,15 +214,14 @@ func (s *WorkflowRunsSampler) Sample(
 // EXACTLY: TrimSpace(token), Authorization: Bearer when non-empty,
 // Accept: application/vnd.github+json, User-Agent: warmrunners/<version>.
 //
-// ETag caching of the runs list is OPTIONAL for v0.3.0 — best-effort, not
-// implemented here. The `since` value slides per poll, which makes an ETag
-// most useful only when two polls fall in the same minute bucket; the
-// shared YAML fetcher cache absorbs the dominant cost.
+// `since` is rounded down to createdStep so that consecutive polls share a URL
+// and can be answered with 304. Runs outside the exact window are then dropped.
 func (s *WorkflowRunsSampler) fetchRunsList(ctx context.Context, owner, repo, token string, window time.Duration) ([]workflowRun, error) {
-	since := s.now().UTC().Add(-window).Format(time.RFC3339)
+	// GitHub compares whole seconds, so the exact window does too.
+	since := s.now().UTC().Add(-window).Truncate(time.Second)
 	// url.Values handles the `>` → `%3E` percent-encoding for us.
 	q := url.Values{}
-	q.Set("created", ">"+since)
+	q.Set("created", ">"+since.Truncate(createdStep).Format(time.RFC3339))
 	q.Set("per_page", "100")
 	u := fmt.Sprintf("%s/repos/%s/%s/actions/runs?%s",
 		strings.TrimRight(s.baseURL, "/"),
@@ -227,12 +241,22 @@ func (s *WorkflowRunsSampler) fetchRunsList(ctx context.Context, owner, repo, to
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 
+	entry, _ := s.listCache.Get(token, u)
+	cached, ok := entry.Value.([]workflowRun)
+	if ok {
+		req.Header.Set("If-None-Match", entry.ETag)
+	}
+
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	ghapi.RecordRateLimit(ghapi.SourceWorkflow, resp.Header)
 
+	if resp.StatusCode == http.StatusNotModified && ok {
+		return runsAfter(cached, since), nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("activity sampler: GET %s: %s", u, resp.Status)
 	}
@@ -244,28 +268,41 @@ func (s *WorkflowRunsSampler) fetchRunsList(ctx context.Context, owner, repo, to
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, fmt.Errorf("activity sampler: decode runs: %w", err)
 	}
-	return parsed.WorkflowRuns, nil
+	s.listCache.Put(token, u, ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: parsed.WorkflowRuns})
+	return runsAfter(parsed.WorkflowRuns, since), nil
+}
+
+// runsAfter returns the runs created after since. It keeps a run without a
+// creation time, because GitHub matched it. runs is cached, so it is not
+// modified.
+func runsAfter(runs []workflowRun, since time.Time) []workflowRun {
+	out := make([]workflowRun, 0, len(runs))
+	for _, run := range runs {
+		if run.CreatedAt.IsZero() || run.CreatedAt.After(since) {
+			out = append(out, run)
+		}
+	}
+	return out
 }
 
 // contributeRun fetches the run's YAML, parses it, and folds each surviving
-// job's fanout into dst. A YAML fetch error drops only this run; siblings
-// still contribute.
+// job's fanout into dst. It returns a YAML fetch error, but not a parse error.
 func (s *WorkflowRunsSampler) contributeRun(
 	ctx context.Context,
 	owner, repo, token string,
 	run workflowRun,
 	dst map[string]int,
-) {
+) error {
 	body, err := s.fetcher.Fetch(ctx, owner, repo, run.Path, run.HeadSHA, token)
 	if err != nil {
 		s.emitYAMLFetch("error")
-		return
+		return err
 	}
 	s.emitYAMLFetch("fetched")
 
 	wf, err := workflow.Parse(body)
 	if err != nil {
-		return
+		return nil
 	}
 
 	for _, job := range wf.Jobs {
@@ -301,6 +338,7 @@ func (s *WorkflowRunsSampler) contributeRun(
 		key := predictor.LabelSetKey(labels)
 		dst[key] += count
 	}
+	return nil
 }
 
 // resolveLabels mirrors the predictor's helper of the same name — duplicated
