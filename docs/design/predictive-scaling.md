@@ -27,13 +27,27 @@ matrices are skipped when their demand cannot be resolved statically.
 
 ## Cost and failures
 
-Conditional requests reuse cached responses when GitHub returns 304.
-The predictor and activity sampler share an in-memory workflow fetcher.
+The predictor reuses the job listings that the demand poller read in the same
+reconcile. It reads the run listings itself, all at once, so that a run that
+changes status meanwhile is not missed. They are conditional requests, which
+reuse the cached response when GitHub returns 304. The predictor and activity sampler
+share an in-memory workflow fetcher. It fetches a file once per commit,
+because a file at a commit SHA cannot change. All caches are kept apart by
+token. See [API usage](../rate-limits.md) for the resulting cost.
 The controller does not currently apply `workflowRefreshInterval` as a
 separate refresh timer.
 
-Failure to list active runs makes the prediction unavailable. A failure
-specific to one run skips that run so the others can still contribute.
+A failed read sets `PredictorAvailable` to False and keeps the floor from
+dropping, because the count may be too low. If a run listing fails, nothing is
+predicted. If the jobs or workflow file of a single run fails, the other runs
+still count and can raise the floor. `floor.max` and the backend maximum still
+apply.
+
+A 401, 403, 429 or 5xx response and a network error are failed reads. A read
+that keeps failing holds the floor up until it succeeds, or until you set
+`spec.predictor.enabled` to `false`. A workflow file that returns 404 or can't
+be parsed counts as no demand, so one broken workflow can't hold the floor up.
+
 Check `PredictorAvailable`, `status.predictedFloor` and
 `status.predictedLabelSets`. The status list shows up to eight label sets.
 All matching sets count toward the floor before that display limit.

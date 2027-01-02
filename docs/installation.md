@@ -11,8 +11,12 @@ project [README](../README.md).
   - [Actions Runner Controller (ARC)](https://github.com/actions/actions-runner-controller), or
   - [GARM](https://github.com/cloudbase/garm) with the
     [garm-operator](https://github.com/mercedes-benz/garm-operator).
-- A GitHub personal access token or GitHub App with `actions:read` on every
-  repository a `WarmRunnerPolicy` will reference.
+- A GitHub token with `actions:read` and `contents:read` on every repository a
+  `WarmRunnerPolicy` will reference. For a fine-grained personal access token or
+  a GitHub App, set **Actions** and **Contents** to read-only. A classic personal
+  access token needs the `repo` scope for private repositories. `contents:read`
+  is for workflow files, which the predictor and activity signals read. Both are
+  on by default.
 - `kubectl` 1.28+. The Helm method also needs `helm` 3.14+ (OCI registry support).
 
 ## Methods
@@ -24,7 +28,7 @@ service into the `warmrunners-system` namespace.
 
 ```sh
 helm install warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
-  --version 0.5.1 \
+  --version 0.5.2 \
   --namespace warmrunners-system \
   --create-namespace
 ```
@@ -48,7 +52,7 @@ The chart README packaged with the release lists every value.
 ### Raw manifests (kubectl)
 
 ```sh
-kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.1/install.yaml
+kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.2/install.yaml
 ```
 
 `install.yaml` is the same content the Helm chart renders, with default values.
@@ -78,7 +82,7 @@ spec:
   chart:
     spec:
       chart: warmrunners
-      version: "0.5.1"
+      version: "0.5.2"
       sourceRef:
         kind: HelmRepository
         name: warmrunners
@@ -103,7 +107,7 @@ spec:
   source:
     repoURL: ghcr.io/sarataha/charts
     chart: warmrunners
-    targetRevision: "0.5.1"
+    targetRevision: "0.5.2"
     helm:
       values: |
         controllerManager:
@@ -123,8 +127,8 @@ For development or unreleased builds:
 ```sh
 git clone https://github.com/sarataha/warmrunners.git
 cd warmrunners
-git checkout v0.5.1
-make deploy IMG=ghcr.io/sarataha/warmrunners:v0.5.1
+git checkout v0.5.2
+make deploy IMG=ghcr.io/sarataha/warmrunners:v0.5.2
 ```
 
 ## Verify the install
@@ -141,13 +145,14 @@ Confirm both CRDs are registered.
 kubectl get crd warmrunnerpolicies.autoscaling.warmrunners.io githubapps.autoscaling.warmrunners.io
 ```
 
-Create a GitHub token Secret and a sample policy:
+Create a Secret with a token that has the [required permissions](#prerequisites), and a
+sample policy:
 
 ```sh
 kubectl create secret generic gh-token \
   --from-literal=token=ghp_xxx \
   --namespace default
-kubectl apply -f https://raw.githubusercontent.com/sarataha/warmrunners/v0.5.1/examples/policy-arc.yaml
+kubectl apply -f https://raw.githubusercontent.com/sarataha/warmrunners/v0.5.2/examples/policy-arc.yaml
 ```
 
 Watch the status fields populate:
@@ -162,18 +167,20 @@ In dry-run mode the controller leaves the applied floor unchanged.
 
 ## Upgrade
 
+Read the [upgrade guide](upgrade.md) for your version first.
+
 Helm:
 
 ```sh
 helm upgrade warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
-  --version 0.5.1 \
+  --version 0.5.2 \
   --namespace warmrunners-system
 ```
 
 kubectl:
 
 ```sh
-kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.1/install.yaml
+kubectl apply -f https://github.com/sarataha/warmrunners/releases/download/v0.5.2/install.yaml
 ```
 
 Flux and Argo CD reconcile automatically once you bump `version` /
@@ -196,7 +203,7 @@ place. Delete it explicitly to remove every policy.
 kubectl:
 
 ```sh
-kubectl delete -f https://github.com/sarataha/warmrunners/releases/download/v0.5.1/install.yaml
+kubectl delete -f https://github.com/sarataha/warmrunners/releases/download/v0.5.2/install.yaml
 ```
 
 ## Next steps

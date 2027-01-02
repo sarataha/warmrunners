@@ -15,6 +15,10 @@ created in the preceding `activity.windowSeconds` (900 seconds by default,
 60–7200 allowed). It scans up to 50 runs by default. Each sample recomputes
 the window from GitHub data, so a manager restart needs no persisted timer.
 
+The query rounds the start of the window down to five minutes, then the
+sampler drops runs created before the exact start. Consecutive samples
+therefore send the same URL, and GitHub can answer 304 when nothing changed.
+
 ## Event and actor filters
 
 Pushes, pull requests, pull request target events, review comments and
@@ -38,3 +42,9 @@ The controller includes label sets containing every label requested by
 the policy. `status.activityFloor` includes all matches, while
 `status.activityLabelSets` shows up to eight. As runs age out, the signal
 can fall to zero. Other signals and cooldown can keep the applied floor up.
+
+If the run listing or a workflow file can't be read, `ActivityAvailable` is
+False and the floor can rise but not drop. The
+[predictor](predictive-scaling.md#cost-and-failures) describes which errors
+count. A read that keeps failing holds the floor up until it succeeds, or until
+you set `spec.activity.enabled` to `false`.

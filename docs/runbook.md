@@ -29,9 +29,24 @@ kubectl get secret <auth.secretRef.name> -o jsonpath='{.data.token}' | base64 -d
 - Token missing `actions:read` → reissue with correct scope.
 - Prefix not `ghp_`/`ghs_`/`github_pat_` → file truncated; recreate the Secret.
 
+## `PredictorAvailable=False` or `ActivityAvailable=False`
+
+**Cause:** a GitHub read for that signal failed. The floor can rise but not drop, so a read that keeps failing holds the floor up.
+
+```sh
+kubectl get wrp <name> -o jsonpath='{.status.conditions}' | jq '.[] | select(.status=="False")'
+kubectl logs -n warmrunners-system deploy/warmrunners-controller-manager --tail=100 | grep -E "predictor error|activity error"
+curl ... /metrics | grep rate_limit
+```
+
+- `the token may lack contents:read` → give the token `contents:read` on the policy's repository (fine-grained token or App: **Contents: Read-only**), or replace the Secret. Picked up on next poll.
+- Same message, but the token has `contents:read` → GitHub is probably throttling (a secondary rate limit can be a plain `403`). Wait for the next polls; if it persists, raise `spec.queueRule.pollInterval`.
+- `403` or `429` on everything → check `warmrunners_github_rate_limit_remaining`. At `0` the quota is exhausted, see the next section. Otherwise the token is missing `actions:read`, or GitHub is throttling: that clears by itself, a missing permission does not.
+- To let the floor drop before the read works again → set `spec.predictor.enabled` or `spec.activity.enabled` to `false`, or lower `spec.floor.max`.
+
 ## `warmrunners_github_rate_limit_remaining` near zero
 
-**Cause:** token quota exhausted. `403` cycle starts, floor freezes.
+**Cause:** token quota exhausted. `403` cycle starts, floor stops dropping.
 
 ```sh
 curl ... /metrics | grep rate_limit
@@ -40,8 +55,7 @@ date -r $(curl ... /metrics | awk '/rate_limit_reset/{print int($2)}')
 ```
 
 - Raise `spec.queueRule.pollInterval`.
-- Lower `spec.predictor.maxRunsPerPoll`.
-- Split policies across more tokens. See `docs/rate-limits.md`.
+- Split policies across tokens with separate quotas. Tokens of one user share a quota, so adding another does not help. See `docs/rate-limits.md`.
 
 ## Controller `OOMKilled`
 

@@ -1,5 +1,45 @@
 # Upgrade guide
 
+## v0.5.1 → v0.5.2
+
+**Before you upgrade, check that every policy's GitHub token has `contents:read`
+as well as `actions:read`.** Earlier install guides asked only for `actions:read`.
+
+The predictor and activity signals are on by default and read workflow files,
+which needs `contents:read` on a private repository. A refused file used to be
+skipped silently. It now counts as a failed read, and a failed read keeps the
+floor from dropping.
+
+### Check
+
+Run this for each policy. `<key>` is the policy's `auth.secretRef.key`.
+
+```sh
+TOKEN=$(kubectl -n <namespace> get secret <auth.secretRef.name> -o jsonpath='{.data.<key>}' | base64 -d)
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+  https://api.github.com/repos/<owner>/<repository>/contents/.github/workflows
+```
+
+`200` means the token can read workflow files. `403` or `404` means that it can't,
+or that the repository has no workflows on its default branch.
+
+### If the permission is missing
+
+- The floor rises with demand but does not drop, apart from `floor.max` and the
+  backend maximum.
+- `PredictorAvailable` and `ActivityAvailable` are False, with a message that ends
+  in `403 Forbidden, the token may lack contents:read (see docs/runbook.md)`.
+- If GitHub answers 404 instead, the floor can still drop and the conditions stay
+  True, but those workflows are not counted.
+
+### Fix
+
+- Fine-grained token or GitHub App: set **Contents** to read-only. For a classic
+  token, add the `repo` scope. If the token itself changes, update the Secret. The
+  next poll uses it, and the floor can drop again.
+- If you can't grant it, set `spec.predictor.enabled` and `spec.activity.enabled`
+  to `false`. The schedule alone then sets the floor.
+
 ## v0.3.x → v0.4.0
 
 No CRD-breaking change. Three operator-visible changes:

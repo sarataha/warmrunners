@@ -4,7 +4,8 @@ package predictor
 import (
 	"container/list"
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"math/rand"
@@ -22,7 +23,7 @@ import (
 // 404. Callers (the Task 5 predictor) use errors.Is to drop a single workflow
 // from a prediction without failing the whole poll — a workflow file removed
 // after the run was queued is normal and recoverable.
-var ErrNotFound = errors.New("workflow not found")
+var ErrNotFound error = &ghapi.StatusError{Code: http.StatusNotFound, Message: "workflow not found"}
 
 const (
 	// fetcherDefaultCapacity caps the in-memory LRU at a modest size. The cache
@@ -42,8 +43,8 @@ const (
 	defaultGitHubAPI = "https://api.github.com"
 )
 
-// WorkflowFetcher retrieves workflow YAML bodies from GitHub with ETag-aware
-// caching. It is intentionally narrow: it does not parse the YAML, manage auth
+// WorkflowFetcher retrieves workflow YAML bodies from GitHub and caches them
+// per token. It is intentionally narrow: it does not parse the YAML, manage auth
 // tokens, or hold GitHub-client state — those concerns belong to the caller.
 type WorkflowFetcher interface {
 	Fetch(ctx context.Context, owner, repo, path, ref, token string) ([]byte, error)
@@ -95,8 +96,8 @@ func withBaseURL(u string) Option {
 	}
 }
 
-// cacheEntry holds the cached body + etag for a single (owner, repo, path,
-// ref) key. lruElem points back at the LRU list node so a hit can move it to
+// cacheEntry holds the cached body + etag for a single (token, owner, repo,
+// path, ref) key. lruElem points back at the LRU list node so a hit can move it to
 // the front in O(1).
 type cacheEntry struct {
 	key     string
@@ -150,7 +151,8 @@ func NewWorkflowFetcher(httpClient *http.Client, userAgentVersion string, opts .
 
 // Fetch returns the workflow YAML body at (owner, repo, path, ref).
 //
-// On a cache hit the request carries If-None-Match: <cached ETag>; a 304
+// A file at a full commit SHA never changes, so a cached one is returned
+// without a request. For any other ref a cache hit carries If-None-Match: <cached ETag>; a 304
 // reply returns the cached bytes without re-reading the response body. 200
 // replaces the cached entry. 404 returns ErrNotFound so the caller can drop
 // a single workflow without failing the whole prediction. 5xx / transient
@@ -162,11 +164,14 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 	// which makes an invalid Authorization header value. Mirrors the v0.1.x
 	// poller's `strings.TrimSpace` defense.
 	token = strings.TrimSpace(token)
-	// Cache key is intentionally (owner, repo, path, ref): workflow YAML at a
-	// specific SHA is content-addressed and identical for every caller, so the
-	// LRU is shareable across tokens. Including the token would shred hit
-	// rate without changing the bytes returned.
-	key := cacheKey(owner, repo, path, ref)
+	// The key includes the token: a cached file is returned without asking
+	// GitHub, so sharing it would let one token read what only another may.
+	key := cacheKey(token, owner, repo, path, ref)
+	if isCommitSHA(ref) {
+		if body, ok := f.touchAndGet(key); ok {
+			return body, nil
+		}
+	}
 	u := fmt.Sprintf("%s/repos/%s/%s/contents/%s?ref=%s",
 		strings.TrimRight(f.baseURL, "/"),
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(path),
@@ -231,7 +236,7 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 			resp.StatusCode == http.StatusForbidden:
 			wait, retryable := retryAfterDelay(resp, f.now())
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("workflow fetcher: %s", resp.Status)
+			lastErr = statusError(resp)
 			if !retryable || attempt == maxFetchRetries {
 				break
 			}
@@ -252,7 +257,7 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 
 		case resp.StatusCode >= 500:
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("workflow fetcher: %s", resp.Status)
+			lastErr = statusError(resp)
 			if attempt == maxFetchRetries {
 				break
 			}
@@ -263,7 +268,7 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 
 		default:
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("workflow fetcher: %s", resp.Status)
+			return nil, statusError(resp)
 		}
 	}
 	if lastErr == nil {
@@ -272,10 +277,33 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 	return nil, lastErr
 }
 
-func cacheKey(owner, repo, path, ref string) string {
+// statusError describes an unusable response. The message ends up in a status
+// condition, so it names the likely cause of a 403 that is not a rate limit.
+func statusError(resp *http.Response) error {
+	msg := "workflow fetcher: " + resp.Status
+	if resp.StatusCode == http.StatusForbidden &&
+		resp.Header.Get("Retry-After") == "" && resp.Header.Get("X-RateLimit-Remaining") != "0" {
+		msg += ", the token may lack contents:read (see docs/runbook.md)"
+	}
+	return &ghapi.StatusError{Code: resp.StatusCode, Message: msg}
+}
+
+// isCommitSHA reports whether ref is a full SHA-1 or SHA-256 object name, as
+// opposed to a branch, tag or abbreviated SHA that can change meaning.
+func isCommitSHA(ref string) bool {
+	if len(ref) != 40 && len(ref) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(ref)
+	return err == nil
+}
+
+func cacheKey(token, owner, repo, path, ref string) string {
+	// Hash the token to keep credentials out of the map.
+	sum := sha256.Sum256([]byte(token))
 	// Use NULs as separators so a path containing "/" can't collide with a
 	// different (owner, repo) split.
-	return owner + "\x00" + repo + "\x00" + path + "\x00" + ref
+	return string(sum[:]) + "\x00" + owner + "\x00" + repo + "\x00" + path + "\x00" + ref
 }
 
 func (f *workflowFetcher) cachedETag(key string) string {

@@ -27,8 +27,9 @@ runners warm. Start with the package relevant to the change.
 - Change only ARC `AutoscalingRunnerSet.spec.minRunners` or GARM
   `Pool.spec.minIdleRunners`. Never delete runners. Let the backend drain them.
 - Respect `floor.max`, the backend cap and cooldowns on decreases.
-- Never write during dry-run or after a demand or backend read error.
-  Preserve the last known applied floor when a read fails.
+- Never write during dry-run. Hold the floor when a demand or backend read
+  fails. Never lower it when a predictor or activity read fails, except to
+  meet `floor.max` or the backend maximum.
 - Keep the reconciler independent of concrete backends. Preserve
   `adapter.Adapter`, `scheduler.Scheduler` and `demand.Source`. Amend the
   relevant [design document](docs/architecture.md) before changing these

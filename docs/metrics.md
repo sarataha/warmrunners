@@ -46,7 +46,7 @@ ServiceAccount authorized to read the non-resource URL `/metrics`.
 
 | Name | Type | Labels | Meaning |
 |---|---|---|---|
-| `warmrunners_github_rate_limit_remaining` | Gauge | `source` | Last `X-RateLimit-Remaining` observed on a GitHub REST response. `source` ∈ `demand`/`workflow`. |
+| `warmrunners_github_rate_limit_remaining` | Gauge | `source` | Last `X-RateLimit-Remaining` observed on a GitHub REST response. `source` is `demand` for the queue poller or `workflow` for the predictor and activity sampler. |
 | `warmrunners_github_rate_limit_reset_seconds` | Gauge | `source` | Last `X-RateLimit-Reset` (unix seconds). Pair with `time()` to estimate seconds until the quota window resets. |
 
 See [`docs/rate-limits.md`](rate-limits.md) for tuning guidance.

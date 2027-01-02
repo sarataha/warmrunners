@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -496,5 +497,62 @@ func TestWorkflowFetcher_AcceptHeader(t *testing.T) {
 	}
 	if accept != "application/vnd.github.raw" {
 		t.Fatalf("Accept = %q", accept)
+	}
+}
+
+// A file at a commit SHA never changes, so it is fetched once per token.
+func TestWorkflowFetcher_CommitSHAFetchedOncePerToken(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		if r.Header.Get("Authorization") != "Bearer allowed" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte("private"))
+	}))
+	defer srv.Close()
+
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	f := newTestFetcher(t, srv, &recordingTimer{})
+	for range 3 {
+		if b, err := f.Fetch(context.Background(), "o", "r", "p.yml", sha, "allowed\n"); err != nil || string(b) != "private" {
+			t.Fatalf("Fetch = %q, %v", b, err)
+		}
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("server calls = %d, want 1", got)
+	}
+	if b, err := f.Fetch(context.Background(), "o", "r", "p.yml", sha, "denied"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other token got %q, %v; want ErrNotFound", b, err)
+	}
+}
+
+// A 403 that is not a rate limit most likely means a missing permission, and the
+// message, which ends up in a status condition, says so.
+func TestWorkflowFetcher_ForbiddenNamesPermission(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header, value string
+		status        int
+		want          bool
+	}{
+		"no permission":   {status: http.StatusForbidden, want: true},
+		"quota exhausted": {status: http.StatusForbidden, header: "X-RateLimit-Remaining", value: "0"},
+		"secondary limit": {status: http.StatusForbidden, header: "Retry-After", value: "1"},
+		"server error":    {status: http.StatusBadGateway},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set(tc.header, tc.value)
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			_, err := newTestFetcher(t, srv, &recordingTimer{}).Fetch(context.Background(), "o", "r", "p.yml", "main", "tok")
+			if err == nil || strings.Contains(err.Error(), "contents:read") != tc.want {
+				t.Fatalf("err = %v, want it to name contents:read: %v", err, tc.want)
+			}
+		})
 	}
 }

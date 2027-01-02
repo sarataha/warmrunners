@@ -13,6 +13,11 @@ cold-start and idle runners don't burn money overnight.
 
 ## How it works
 
+![Two timelines of a build followed by a deploy. Without warmrunners, a runner starts after the build and the deploy waits for it. With warmrunners, the runner starts during the build and the deploy begins right after it.](docs/images/prewarm.gif)
+
+The longer your runners take to start, the more this saves. If they already start
+in a few seconds, you probably don't need it.
+
 One CRD, `WarmRunnerPolicy`, per backend pool. The floor is the max of three
 signals; the strongest wins.
 
@@ -36,10 +41,11 @@ for how the controller combines these signals.
 
 ```sh
 helm install warmrunners oci://ghcr.io/sarataha/charts/warmrunners \
-  --version 0.5.1 --namespace warmrunners-system --create-namespace
+  --version 0.5.2 --namespace warmrunners-system --create-namespace
 ```
 
 Then create a `Secret` with a GitHub token and a `WarmRunnerPolicy` (see [`examples/`](examples/)).
+The token needs `actions:read` and `contents:read` on the policy's repository.
 
 Other methods (raw YAML, Flux, Argo CD, source) and a verification walkthrough
 live in [`docs/installation.md`](docs/installation.md).

@@ -4,14 +4,12 @@ package predictor
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
-	"sync"
 
+	"github.com/sarataha/warmrunners/internal/ghapi"
 	"github.com/sarataha/warmrunners/internal/predictor/workflow"
 )
 
@@ -19,6 +17,12 @@ import (
 // repository when the constructor is given a non-positive value. It matches
 // the v0.2.0 CRD default for spec.predictor.maxRunsPerPoll.
 const DefaultRunsCap = 50
+
+// listingCap is how many entries of a runs or jobs listing the predictor reads:
+// GitHub's default page size. It requests ghapi.PageSize so that it can share
+// the demand poller's responses, then keeps the first listingCap, so sharing
+// does not change which runs and jobs it predicts from.
+const listingCap = 30
 
 // maxReusableDepth bounds the recursion through local reusable workflows. The
 // spec sets this at 10. GitHub itself enforces a smaller cap at runtime, but
@@ -56,7 +60,7 @@ type Hooks struct {
 // per statically-decidable imminent job grouped by resolved runs-on labels.
 //
 // Concurrency: a single WorkflowNeedsGraph is safe for use by one reconcile
-// goroutine at a time. The internal listing-ETag cache is mutex-guarded so
+// goroutine at a time. The internal listing-ETag cache is locked so
 // concurrent Predict calls do not corrupt state, but the predictor is not
 // designed for high parallelism — one reconcile per policy is the cadence.
 type WorkflowNeedsGraph struct {
@@ -65,18 +69,9 @@ type WorkflowNeedsGraph struct {
 	runsCap    int
 	baseURL    string
 
-	mu        sync.Mutex
-	listCache map[string]*listCacheEntry // key = METHOD+URL
+	listCache *ghapi.Cache
 
 	hooks Hooks
-}
-
-// listCacheEntry holds an ETag-conditional listing payload (runs list or
-// jobs list). Bodies are kept as raw bytes; callers decode on touch so the
-// cache itself is opaque to schema.
-type listCacheEntry struct {
-	etag string
-	body []byte
 }
 
 // NewWorkflowNeedsGraph constructs a WorkflowNeedsGraph. httpClient supplies
@@ -94,7 +89,7 @@ func NewWorkflowNeedsGraph(httpClient *http.Client, fetcher WorkflowFetcher, run
 		fetcher:    fetcher,
 		runsCap:    runsCap,
 		baseURL:    defaultGitHubAPI,
-		listCache:  make(map[string]*listCacheEntry),
+		listCache:  ghapi.NewCache(0),
 	}
 }
 
@@ -113,33 +108,16 @@ func (g *WorkflowNeedsGraph) withBaseURL(u string) *WorkflowNeedsGraph {
 
 // runRef is the minimal projection of a workflow run we need from the runs
 // listing: ID for the jobs sub-call, path + head_sha for the YAML fetch.
-type runRef struct {
-	ID      int64  `json:"id"`
-	Path    string `json:"path"`
-	HeadSHA string `json:"head_sha"`
-}
-
-type runsListResponse struct {
-	WorkflowRuns []runRef `json:"workflow_runs"`
-}
-
-type jobRef struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-}
-
-type jobsListResponse struct {
-	Jobs []jobRef `json:"jobs"`
-}
+type runRef = ghapi.WorkflowRun
 
 // Predict implements the Predictor interface.
 //
 // Listing failures (runs or jobs HTTP error) surface as (Prediction{}, err)
-// so the reconciler can mark PredictorAvailable=False. Per-run failures
-// (YAML fetch 404, parse error, single jobs-listing error after we've
-// already gathered the run set) drop only that run; the call still returns
-// a non-nil Prediction. Reusable-workflow load failures collapse only that
-// sub-tree; siblings still contribute.
+// so the reconciler can mark PredictorAvailable=False. A failed read for one
+// run (see ghapi.ReadFailed) drops that run, or only the sub-tree of a reusable
+// workflow. The others still count, and the result comes with an error because
+// it may be too low. A workflow that is missing or can't be parsed contributes
+// nothing and is not an error, so that it can't hold the floor up forever.
 func (g *WorkflowNeedsGraph) Predict(ctx context.Context, owner, repo, token string) (Prediction, error) {
 	out := Prediction{PerLabelSet: make(map[string]int)}
 
@@ -151,15 +129,17 @@ func (g *WorkflowNeedsGraph) Predict(ctx context.Context, owner, repo, token str
 		return out, nil
 	}
 
+	var failed ghapi.RunErrors
 	for _, run := range runs {
-		g.contributeRun(ctx, owner, repo, run, token, out.PerLabelSet)
+		failed.Add(run.ID, g.contributeRun(ctx, owner, repo, run, token, out.PerLabelSet))
 	}
-	return out, nil
+	return out, failed.Err()
 }
 
 // listActiveRuns issues one listing per active-status filter and unions the
-// results, capped at runsCap distinct run IDs. Listings are ETag-cached
-// inline (mutex-guarded map keyed by request URL).
+// results, capped at runsCap distinct run IDs. It always asks GitHub, even for
+// the listings that the demand poller has just read: a run that left "waiting"
+// since then would otherwise be in neither listing.
 //
 // A listing-level HTTP error is fatal: we cannot reason about which runs are
 // active and silently dropping all of them would understate predicted demand.
@@ -167,18 +147,11 @@ func (g *WorkflowNeedsGraph) listActiveRuns(ctx context.Context, owner, repo, to
 	seen := make(map[int64]struct{})
 	out := make([]runRef, 0, g.runsCap)
 	for _, status := range activeStatuses {
-		u := fmt.Sprintf("%s/repos/%s/%s/actions/runs?status=%s",
-			strings.TrimRight(g.baseURL, "/"),
-			url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(status))
-		body, err := g.cachedGet(ctx, u, token)
+		page, err := cachedGet[ghapi.RunsPage](ctx, g, ghapi.RunsURL(g.baseURL, owner, repo, status, 1), token, false)
 		if err != nil {
 			return nil, fmt.Errorf("list runs (status=%s): %w", status, err)
 		}
-		var parsed runsListResponse
-		if err := json.Unmarshal(body, &parsed); err != nil {
-			return nil, fmt.Errorf("decode runs (status=%s): %w", status, err)
-		}
-		for _, r := range parsed.WorkflowRuns {
+		for _, r := range page.WorkflowRuns[:min(len(page.WorkflowRuns), listingCap)] {
 			if _, dup := seen[r.ID]; dup {
 				continue
 			}
@@ -193,36 +166,33 @@ func (g *WorkflowNeedsGraph) listActiveRuns(ctx context.Context, owner, repo, to
 }
 
 // contributeRun walks one run's needs: graph and adds its contributions to
-// dst. Per-run failures (jobs listing, YAML fetch, parse) are absorbed:
-// this run contributes nothing, the rest of the poll continues.
-func (g *WorkflowNeedsGraph) contributeRun(ctx context.Context, owner, repo string, run runRef, token string, dst map[string]int) {
+// dst. It returns the error of a read that did not succeed. A parse error is
+// not returned.
+func (g *WorkflowNeedsGraph) contributeRun(ctx context.Context, owner, repo string, run runRef, token string, dst map[string]int) error {
 	materialized, err := g.listJobs(ctx, owner, repo, run.ID, token)
 	if err != nil {
-		// Per-run drop: do not surface to caller, do not poison sibling runs.
-		return
+		return fmt.Errorf("list jobs: %w", err)
 	}
 
 	body, err := g.fetcher.Fetch(ctx, owner, repo, run.Path, run.HeadSHA, token)
 	if err != nil {
 		g.emitYAMLFetch("error")
-		// 404 / network error: drop this run. The caller already returns a
-		// non-nil Prediction.
-		_ = errors.Is(err, ErrNotFound) // documented contract; no special action beyond drop
-		return
+		return err
 	}
 	g.emitYAMLFetch("fetched")
 
 	wf, err := workflow.Parse(body)
 	if err != nil {
-		return
+		return nil
 	}
 
 	visited := make(map[string]struct{})
-	g.walkWorkflow(ctx, owner, repo, run.HeadSHA, token, wf, materialized, visited, 0, dst)
+	return g.walkWorkflow(ctx, owner, repo, run.HeadSHA, token, wf, materialized, visited, 0, dst)
 }
 
 // walkWorkflow walks one parsed workflow's jobs and folds contributions
-// into dst. depth is the current reusable-workflow recursion depth; visited
+// into dst. It walks every job and returns the first failed read of a reusable
+// workflow. depth is the current reusable-workflow recursion depth; visited
 // is the set of (owner/repo/path@sha) keys already on the call stack for
 // cycle detection.
 //
@@ -240,7 +210,8 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 	visited map[string]struct{},
 	depth int,
 	dst map[string]int,
-) {
+) error {
+	var failed error
 	for _, job := range wf.Jobs {
 		// Materialized jobs are already owned by the reactive layer.
 		if _, ok := materialized[job.ID]; ok {
@@ -260,7 +231,10 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 			continue
 		}
 		if job.UsesLocal != "" {
-			g.recurseLocal(ctx, owner, repo, headSHA, token, job.UsesLocal, materialized, visited, depth, dst)
+			err := g.recurseLocal(ctx, owner, repo, headSHA, token, job.UsesLocal, materialized, visited, depth, dst)
+			if failed == nil && ghapi.ReadFailed(err) {
+				failed = err
+			}
 			continue
 		}
 
@@ -295,11 +269,12 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 		key := LabelSetKey(labels)
 		dst[key] += count
 	}
+	return failed
 }
 
 // recurseLocal loads a local reusable workflow at headSHA and walks it as
 // if its jobs were the calling job's expansion. Bounded by maxReusableDepth
-// with cycle detection on (owner/repo/path@sha).
+// with cycle detection on (owner/repo/path@sha). Errors are as in contributeRun.
 func (g *WorkflowNeedsGraph) recurseLocal(
 	ctx context.Context,
 	owner, repo, headSHA, token, usesPath string,
@@ -307,10 +282,10 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 	visited map[string]struct{},
 	depth int,
 	dst map[string]int,
-) {
+) error {
 	if depth+1 > maxReusableDepth {
 		g.emitDynamicSkipped("depth_exceeded")
-		return
+		return nil
 	}
 	// Normalize a "./" prefix off the local uses: path so the cache key is
 	// the same shape the contents API expects.
@@ -318,7 +293,7 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 	visitKey := owner + "/" + repo + "/" + path + "@" + headSHA
 	if _, cycle := visited[visitKey]; cycle {
 		g.emitDynamicSkipped("cycle")
-		return
+		return nil
 	}
 	visited[visitKey] = struct{}{}
 	defer delete(visited, visitKey)
@@ -328,13 +303,13 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 		g.emitYAMLFetch("error")
 		// Reusable-workflow load failure: this sub-tree contributes nothing;
 		// siblings continue (handled by the caller's loop).
-		return
+		return err
 	}
 	g.emitYAMLFetch("fetched")
 
 	wf, err := workflow.Parse(body)
 	if err != nil {
-		return
+		return nil
 	}
 	// A reusable workflow's jobs are not represented in the calling run's
 	// jobs listing — they execute as their own jobs at runtime. Pass the
@@ -342,7 +317,7 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 	// share a name with a top-level materialized job is still skipped; in
 	// practice the materialized set is per-run and the reusable's jobs
 	// haven't appeared, so all interior jobs walk normally.
-	g.walkWorkflow(ctx, owner, repo, headSHA, token, wf, materialized, visited, depth+1, dst)
+	return g.walkWorkflow(ctx, owner, repo, headSHA, token, wf, materialized, visited, depth+1, dst)
 }
 
 // listJobs returns the set of currently-materialized job NAMES for one run.
@@ -353,31 +328,37 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 // (Workflows that set a custom `name:` will under-count materialization,
 // which over-warms rather than under-warms — bounded by floor.max.)
 func (g *WorkflowNeedsGraph) listJobs(ctx context.Context, owner, repo string, runID int64, token string) (map[string]struct{}, error) {
-	u := fmt.Sprintf("%s/repos/%s/%s/actions/runs/%d/jobs?filter=latest",
-		strings.TrimRight(g.baseURL, "/"),
-		url.PathEscape(owner), url.PathEscape(repo), runID)
-	body, err := g.cachedGet(ctx, u, token)
+	page, err := cachedGet[ghapi.JobsPage](ctx, g, ghapi.JobsURL(g.baseURL, owner, repo, runID, 1), token, true)
 	if err != nil {
 		return nil, err
 	}
-	var parsed jobsListResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, err
-	}
-	out := make(map[string]struct{}, len(parsed.Jobs))
-	for _, j := range parsed.Jobs {
+	jobs := page.Jobs[:min(len(page.Jobs), listingCap)]
+	out := make(map[string]struct{}, len(jobs))
+	for _, j := range jobs {
 		out[j.Name] = struct{}{}
 	}
 	return out, nil
 }
 
-// cachedGet issues a conditional GET and returns the body. The URL is the
-// cache key; If-None-Match is set when we have a prior ETag, and a 304
-// returns the cached payload without consuming primary-rate-limit quota.
-func (g *WorkflowNeedsGraph) cachedGet(ctx context.Context, u, token string) ([]byte, error) {
+// cachedGet reads and decodes a listing. With reuse, a response already read in
+// this reconcile, usually by the demand poller, is returned without a request.
+// Otherwise the GET is conditional when we hold an ETag for this token and
+// URL, and a 304 returns the cached value without using primary rate limit.
+func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token string, reuse bool) (T, error) {
+	var out T
+	// The demand poller's response is at least as new as our own.
+	entry, fresh := ghapi.PassValue(ctx, token, u)
+	reuse = reuse && fresh
+	if entry.ETag == "" && !reuse {
+		entry, _ = g.listCache.Get(token, u)
+	}
+	cached, ok := entry.Value.(T)
+	if ok && reuse {
+		return cached, nil
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	// Trim whitespace on the token at the use site (kubectl --from-file /
@@ -386,55 +367,37 @@ func (g *WorkflowNeedsGraph) cachedGet(ctx context.Context, u, token string) ([]
 	if tok := strings.TrimSpace(token); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	if etag := g.cachedETag(u); etag != "" {
-		req.Header.Set("If-None-Match", etag)
+	if ok {
+		req.Header.Set("If-None-Match", entry.ETag)
 	}
 	resp, err := g.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	ghapi.RecordRateLimit(ghapi.SourceWorkflow, resp.Header)
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		body, rerr := io.ReadAll(resp.Body)
-		if rerr != nil {
-			return nil, rerr
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return out, err
 		}
-		g.storeList(u, resp.Header.Get("ETag"), body)
-		return body, nil
+		if err := json.Unmarshal(body, &out); err != nil {
+			return out, fmt.Errorf("decode %s: %w", u, err)
+		}
+		entry = ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: out}
+		g.listCache.Put(token, u, entry)
 	case http.StatusNotModified:
-		if cached, ok := g.cachedBody(u); ok {
-			return cached, nil
+		if !ok {
+			return out, fmt.Errorf("304 with no cached payload for %s", u)
 		}
-		return nil, fmt.Errorf("304 with no cached payload for %s", u)
+		out = cached
 	default:
-		return nil, fmt.Errorf("GET %s: %s", u, resp.Status)
+		return out, &ghapi.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("GET %s: %s", u, resp.Status)}
 	}
-}
-
-func (g *WorkflowNeedsGraph) cachedETag(key string) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if e, ok := g.listCache[key]; ok {
-		return e.etag
-	}
-	return ""
-}
-
-func (g *WorkflowNeedsGraph) cachedBody(key string) ([]byte, bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if e, ok := g.listCache[key]; ok {
-		return e.body, true
-	}
-	return nil, false
-}
-
-func (g *WorkflowNeedsGraph) storeList(key, etag string, body []byte) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.listCache[key] = &listCacheEntry{etag: etag, body: body}
+	ghapi.SetPassValue(ctx, token, u, entry)
+	return out, nil
 }
 
 func (g *WorkflowNeedsGraph) emitDynamicSkipped(reason string) {
