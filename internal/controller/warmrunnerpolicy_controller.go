@@ -30,6 +30,7 @@ import (
 	"github.com/sarataha/warmrunners/internal/activity"
 	"github.com/sarataha/warmrunners/internal/adapter"
 	"github.com/sarataha/warmrunners/internal/demand"
+	"github.com/sarataha/warmrunners/internal/ghapi"
 	"github.com/sarataha/warmrunners/internal/predictor"
 	"github.com/sarataha/warmrunners/internal/scheduler"
 	corev1 "k8s.io/api/core/v1"
@@ -71,7 +72,8 @@ type WarmRunnerPolicyReconciler struct {
 	Scheduler scheduler.Scheduler
 	// Demand is the demand source. Tests inject a stub directly. When nil
 	// (production), the reconciler resolves the policy's auth secret and
-	// constructs a GitHub REST poller per reconcile.
+	// constructs a GitHub REST poller per reconcile, so a changed token takes
+	// effect at once. The pollers share gitHubCache.
 	Demand      demand.Source
 	AdapterFunc AdapterFactory
 	// MaxConcurrentReconciles bounds parallel reconciles for this controller.
@@ -96,6 +98,10 @@ type WarmRunnerPolicyReconciler struct {
 	// inject a stub.
 	EventFeed     activity.EventFeed
 	WebhookEvents chan event.TypedGenericEvent[string]
+
+	// gitHubCache keeps the demand poller's ETags between reconciles. It is
+	// created on first use and separates entries by token. Guarded by mu.
+	gitHubCache *ghapi.Cache
 
 	// prevPredictedLabels / prevActivityLabels track the label-set keys we
 	// emitted as warmrunners_{predicted,activity}_jobs_total samples for each
@@ -148,7 +154,12 @@ func (r *WarmRunnerPolicyReconciler) demandSource(ctx context.Context, pol *v1al
 	if err != nil {
 		return nil, err
 	}
-	var opts []demand.Option
+	r.mu.Lock()
+	if r.gitHubCache == nil {
+		r.gitHubCache = ghapi.NewCache(0)
+	}
+	opts := []demand.Option{demand.WithCache(r.gitHubCache)}
+	r.mu.Unlock()
 	if r.GitHubHTTPTimeout > 0 {
 		opts = append(opts, demand.WithHTTPTimeout(r.GitHubHTTPTimeout))
 	}
@@ -228,6 +239,10 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	if !ok {
 		return ctrl.Result{}, nil // invalid target; admission should catch this
 	}
+
+	// The demand poller and predictor read some of the same listings. Share
+	// them within this reconcile only.
+	ctx = ghapi.WithPass(ctx)
 
 	src, srcErr := r.demandSource(ctx, &pol)
 	if srcErr != nil {

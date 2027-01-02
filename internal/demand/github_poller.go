@@ -8,11 +8,9 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sarataha/warmrunners/internal/ghapi"
@@ -38,10 +36,9 @@ type GitHubRESTPoller struct {
 	// baseDelay seeds exponential backoff. Injectable so tests can shrink it.
 	baseDelay time.Duration
 
-	// cache holds the ETag + parsed response per (owner, repo, endpoint) key,
-	// guarded by mu, for conditional (If-None-Match) requests.
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	// cache holds the ETag + parsed response per token and URL for conditional
+	// (If-None-Match) requests. Pass WithCache to keep it between pollers.
+	cache *ghapi.Cache
 
 	// newTimer and now are indirections for deterministic, fast tests.
 	// newTimer returns a channel that fires after d and a stop func (matching
@@ -49,11 +46,6 @@ type GitHubRESTPoller struct {
 	// without sleeping real wall-clock time.
 	newTimer func(d time.Duration) (<-chan time.Time, func() bool)
 	now      func() time.Time
-}
-
-type cacheEntry struct {
-	etag   string
-	parsed any
 }
 
 // Option configures a GitHubRESTPoller.
@@ -78,6 +70,16 @@ func WithBaseDelay(d time.Duration) Option {
 	}
 }
 
+// WithCache makes the poller use c, so that ETags outlive the poller. Entries
+// are kept apart by token, so pollers with different tokens can share c.
+func WithCache(c *ghapi.Cache) Option {
+	return func(p *GitHubRESTPoller) {
+		if c != nil {
+			p.cache = c
+		}
+	}
+}
+
 func NewGitHubRESTPoller(baseURL, token string, opts ...Option) *GitHubRESTPoller {
 	p := &GitHubRESTPoller{
 		baseURL: baseURL,
@@ -87,7 +89,6 @@ func NewGitHubRESTPoller(baseURL, token string, opts ...Option) *GitHubRESTPolle
 		token:     strings.TrimSpace(token),
 		client:    &http.Client{Timeout: defaultHTTPTimeout},
 		baseDelay: defaultBaseDelay,
-		cache:     make(map[string]cacheEntry),
 		newTimer: func(d time.Duration) (<-chan time.Time, func() bool) {
 			t := time.NewTimer(d)
 			return t.C, t.Stop
@@ -97,25 +98,19 @@ func NewGitHubRESTPoller(baseURL, token string, opts ...Option) *GitHubRESTPolle
 	for _, o := range opts {
 		o(p)
 	}
+	if p.cache == nil {
+		p.cache = ghapi.NewCache(0)
+	}
 	return p
 }
 
-type runsResp struct {
-	TotalCount   int `json:"total_count"`
-	WorkflowRuns []struct {
-		ID int64 `json:"id"`
-	} `json:"workflow_runs"`
-}
+type (
+	runsResp = ghapi.RunsPage
+	jobsResp = ghapi.JobsPage
+)
 
-type jobsResp struct {
-	TotalCount int `json:"total_count"`
-	Jobs       []struct {
-		Status string   `json:"status"`
-		Labels []string `json:"labels"`
-	} `json:"jobs"`
-}
-
-// doWithRetry issues a conditional GET for u and retries on transient failures.
+// doWithRetry issues a GET for u, conditional when etag is set, and retries on
+// transient failures.
 //
 // Retry policy (max maxRetries retries, GitHub polling guidance):
 //   - 5xx or transient network error: exponential backoff
@@ -124,7 +119,7 @@ type jobsResp struct {
 //   - 403 with X-RateLimit-Remaining: 0 → sleep until X-RateLimit-Reset (UTC epoch).
 //
 // On success (200 / 304) it returns the response and the fully-read body.
-func (p *GitHubRESTPoller) doWithRetry(ctx context.Context, u string) (*http.Response, []byte, error) {
+func (p *GitHubRESTPoller) doWithRetry(ctx context.Context, u, etag string) (*http.Response, []byte, error) {
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -141,7 +136,7 @@ func (p *GitHubRESTPoller) doWithRetry(ctx context.Context, u string) (*http.Res
 		// app-identifying value. Pull the version from the build-time package.
 		req.Header.Set("User-Agent", "warmrunners/"+version.Version)
 		// Send If-None-Match when we have a cached ETag so a 304 saves quota.
-		if etag := p.cachedETag(u); etag != "" {
+		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
 		}
 
@@ -274,40 +269,31 @@ func rateLimitDelay(resp *http.Response, now time.Time) (time.Duration, bool) {
 	return 0, false
 }
 
-// cachedETag returns the ETag cached for u (test/inspection helper).
-func (p *GitHubRESTPoller) cachedETag(u string) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.cache[u].etag
-}
-
 // get performs a conditional, retrying GET for u and decodes the body into out.
 // out must be a non-nil pointer. On 304 Not Modified the cached parsed value is
-// copied into out without re-parsing the body.
+// copied into out without re-parsing the body. A response already read in this
+// reconcile is reused without a request.
 func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
-	resp, body, err := p.doWithRetry(ctx, u)
+	if v, ok := ghapi.PassValue(ctx, p.token, u); ok {
+		return copyCached(u, v, out)
+	}
+	// Hold the entry across the request: another reconcile may evict it from
+	// the shared cache before GitHub replies 304.
+	entry, cached := p.cache.Get(p.token, u)
+	resp, body, err := p.doWithRetry(ctx, u, entry.ETag)
 	if err != nil {
 		return err
 	}
 
 	if resp.StatusCode == http.StatusNotModified {
 		// Reuse the cached parsed value without touching the (empty) body.
-		p.mu.Lock()
-		entry, ok := p.cache[u]
-		p.mu.Unlock()
-		if !ok {
+		if !cached {
 			return fmt.Errorf("github api: 304 for %s but nothing cached", u)
 		}
-		// Copy the cached parsed value into out via reflection. Guard the types:
-		// a mismatch (cache holds a different shape than out expects) must fail
-		// soft with an error rather than panic and crash a reconcile.
-		dst := reflect.ValueOf(out).Elem()
-		src := reflect.ValueOf(entry.parsed).Elem()
-		if src.Type() != dst.Type() {
-			return fmt.Errorf("github api: 304 cache type mismatch for %s: cached %s, want %s",
-				u, src.Type(), dst.Type())
+		if err := copyCached(u, entry.Value, out); err != nil {
+			return err
 		}
-		dst.Set(src)
+		ghapi.SetPassValue(ctx, p.token, u, entry.Value)
 		return nil
 	}
 
@@ -320,14 +306,22 @@ func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
 	}
 
 	// Cache the parsed value + ETag for subsequent conditional requests.
-	if etag := resp.Header.Get("ETag"); etag != "" {
-		// Store a copy so later mutations of out don't corrupt the cache.
-		cp := reflect.New(reflect.TypeOf(out).Elem())
-		cp.Elem().Set(reflect.ValueOf(out).Elem())
-		p.mu.Lock()
-		p.cache[u] = cacheEntry{etag: etag, parsed: cp.Interface()}
-		p.mu.Unlock()
+	value := reflect.ValueOf(out).Elem().Interface()
+	p.cache.Put(p.token, u, ghapi.CacheEntry{ETag: resp.Header.Get("ETag"), Value: value})
+	ghapi.SetPassValue(ctx, p.token, u, value)
+	return nil
+}
+
+// copyCached copies a cached parsed value into out. A mismatch (the cache holds
+// a different shape than out expects) must fail soft with an error rather than
+// panic and crash a reconcile.
+func copyCached(u string, value, out any) error {
+	dst, src := reflect.ValueOf(out).Elem(), reflect.ValueOf(value)
+	if src.Type() != dst.Type() {
+		return fmt.Errorf("github api: cache type mismatch for %s: cached %s, want %s",
+			u, src.Type(), dst.Type())
 	}
+	dst.Set(src)
 	return nil
 }
 
@@ -335,11 +329,9 @@ func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
 // status, following pagination via per_page=100 + page loop until the returned
 // page is short of a full page.
 func (p *GitHubRESTPoller) listRunIDs(ctx context.Context, owner, repo, status string) ([]int64, error) {
-	const perPage = 100
 	var ids []int64
 	for page := 1; ; page++ {
-		u := fmt.Sprintf("%s/repos/%s/%s/actions/runs?status=%s&per_page=%d&page=%d",
-			p.baseURL, url.PathEscape(owner), url.PathEscape(repo), status, perPage, page)
+		u := ghapi.RunsURL(p.baseURL, owner, repo, status, page)
 		var body runsResp
 		if err := p.get(ctx, u, &body); err != nil {
 			return nil, err
@@ -347,7 +339,7 @@ func (p *GitHubRESTPoller) listRunIDs(ctx context.Context, owner, repo, status s
 		for _, run := range body.WorkflowRuns {
 			ids = append(ids, run.ID)
 		}
-		if len(body.WorkflowRuns) < perPage {
+		if len(body.WorkflowRuns) < ghapi.PageSize {
 			break
 		}
 	}
@@ -357,10 +349,8 @@ func (p *GitHubRESTPoller) listRunIDs(ctx context.Context, owner, repo, status s
 // countRunJobs walks the jobs of a single run (paginated) and tallies jobs that
 // are queued / in_progress AND whose runs-on labels are a superset of want.
 func (p *GitHubRESTPoller) countRunJobs(ctx context.Context, owner, repo string, runID int64, want []string) (queued, running int32, err error) {
-	const perPage = 100
 	for page := 1; ; page++ {
-		u := fmt.Sprintf("%s/repos/%s/%s/actions/runs/%d/jobs?per_page=%d&page=%d",
-			p.baseURL, url.PathEscape(owner), url.PathEscape(repo), runID, perPage, page)
+		u := ghapi.JobsURL(p.baseURL, owner, repo, runID, page)
 		var body jobsResp
 		if err := p.get(ctx, u, &body); err != nil {
 			return 0, 0, err
@@ -376,7 +366,7 @@ func (p *GitHubRESTPoller) countRunJobs(ctx context.Context, owner, repo string,
 				running++
 			}
 		}
-		if len(body.Jobs) < perPage {
+		if len(body.Jobs) < ghapi.PageSize {
 			break
 		}
 	}
@@ -408,12 +398,14 @@ func (p *GitHubRESTPoller) CurrentDemand(ctx context.Context, owner, repository 
 	// instead of the whole repo. See countRunJobs + labelsMatch; verified by
 	// TestGitHubRESTPoller_CountsMatchingJobs.
 	//
+	// An in_progress run is needed for Queued as well as Running: its remaining
+	// jobs can still be queued, and the run never appears as queued again.
+	//
 	// LIMITATION: this issues N+1 calls per poll (one runs list per status + one
 	// jobs call per run, times pagination). ETag conditional requests (see get)
 	// cut quota burn on slow-moving queues, but a very busy repo with many
-	// distinct runs still fans out. Acceptable for repo-scoped policies at a
-	// 30s+ poll interval; a future optimization could batch via the
-	// per-repository jobs listing once GitHub exposes label filters server-side.
+	// distinct runs still fans out. Within a reconcile the predictor reuses
+	// these responses (see ghapi.WithPass).
 	var snap Snapshot
 	for _, status := range []string{"queued", "in_progress"} {
 		runIDs, err := p.listRunIDs(ctx, owner, repository, status)
