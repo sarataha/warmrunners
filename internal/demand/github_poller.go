@@ -271,12 +271,10 @@ func rateLimitDelay(resp *http.Response, now time.Time) (time.Duration, bool) {
 
 // get performs a conditional, retrying GET for u and decodes the body into out.
 // out must be a non-nil pointer. On 304 Not Modified the cached parsed value is
-// copied into out without re-parsing the body. A response already read in this
-// reconcile is reused without a request.
+// copied into out without re-parsing the body. It always asks GitHub: a run that
+// starts during a poll is in both listings, and its jobs must then be read again
+// or one of them counts as queued twice.
 func (p *GitHubRESTPoller) get(ctx context.Context, u string, out any) error {
-	if entry, fresh := ghapi.PassValue(ctx, p.token, u); fresh {
-		return copyCached(u, entry.Value, out)
-	}
 	// Hold the entry across the request: another reconcile may evict it from
 	// the shared cache before GitHub replies 304.
 	entry, cached := p.cache.Get(p.token, u)

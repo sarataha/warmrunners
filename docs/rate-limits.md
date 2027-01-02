@@ -38,9 +38,9 @@ With the predictor and activity sampler enabled, a reconcile sends:
 
 - 7 run listings, one per status, with `queued` and `in_progress` read twice
 - 1 listing of recently created runs
-- 1 jobs request per active run
-- 1 workflow file request per commit and file that it has not read before with
-  that token
+- 1 jobs request per active run, or 2 for a run that starts during the reconcile
+- 1 workflow file request per commit and file that is not in the cache for that
+  token
 
 The demand poller and the predictor share the jobs responses. The predictor
 reads `queued` and `in_progress` again, because a run that changes status during
@@ -55,6 +55,13 @@ Not every request uses quota. Listings are conditional requests, and GitHub
 an authorized request that returns `304 Not Modified` against the primary rate
 limit. So a policy pays for what changed since its last reconcile, plus one
 listing of recent runs every 5 minutes, when the start of that query moves.
+
+Two kinds of workflow file are charged again although nothing changed:
+
+- A file that returns 404, on every reconcile while its run is active or recent.
+  Runs that GitHub manages itself, such as CodeQL default setup, can have a path
+  that is not a file in the repository.
+- A file pushed out of the cache, which holds 256 files for all policies.
 
 At the default 30s interval:
 

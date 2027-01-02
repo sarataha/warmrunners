@@ -665,3 +665,31 @@ func TestGitHubRESTPoller_SendsAuthHeader(t *testing.T) {
 		t.Fatalf("Authorization = %q, want %q", gotAuth, "Bearer secret-token")
 	}
 }
+
+// A run can start between the two listings and appear in both. Its jobs must be
+// read again, even within one reconcile, or its job counts as queued twice.
+func TestGitHubRESTPoller_RunStartingMidPollIsReadAgain(t *testing.T) {
+	jobReads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/actions/runs") {
+			_ = json.NewEncoder(w).Encode(runsBody(1))
+			return
+		}
+		jobReads++
+		status := statusQueued
+		if jobReads > 1 {
+			status = "in_progress"
+		}
+		_ = json.NewEncoder(w).Encode(jobsBody(job(status, "self-hosted")))
+	}))
+	defer srv.Close()
+
+	ctx := ghapi.WithPass(context.Background())
+	snap, err := NewGitHubRESTPoller(srv.URL, "tok").CurrentDemand(ctx, "org", "repo", []string{"self-hosted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Queued != 1 || snap.Running != 1 {
+		t.Fatalf("snap = %+v, want {Queued:1 Running:1}", snap)
+	}
+}
