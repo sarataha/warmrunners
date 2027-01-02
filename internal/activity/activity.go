@@ -34,7 +34,8 @@ import (
 // fanout demand. Implementations must honor ctx.Done() and never block past
 // the caller's timeout. token is the per-policy GitHub credential; window
 // bounds how far back the implementation looks; denylist is the merged
-// built-in + user-supplied bot login list.
+// built-in + user-supplied bot login list. Alongside an error the Sample holds
+// what could be read, so its counts may be too low.
 type Activity interface {
 	Sample(ctx context.Context, owner, repository, token string,
 		window time.Duration, denylist []string) (Sample, error)

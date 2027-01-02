@@ -42,3 +42,9 @@ The controller includes label sets containing every label requested by
 the policy. `status.activityFloor` includes all matches, while
 `status.activityLabelSets` shows up to eight. As runs age out, the signal
 can fall to zero. Other signals and cooldown can keep the applied floor up.
+
+If the run listing or a workflow file can't be read, `ActivityAvailable` is
+False and the floor can rise but not drop. The
+[predictor](predictive-scaling.md#cost-and-failures) describes which errors
+count. A read that keeps failing holds the floor up until it succeeds, or until
+you set `spec.activity.enabled` to `false`.

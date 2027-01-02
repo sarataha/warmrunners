@@ -13,10 +13,15 @@ All notable changes to this project are documented here. Format follows
 ### Changed
 - Fewer GitHub API calls per reconcile. The predictor reuses listings that the
   demand poller has just read, workflow files are fetched once per commit, and
-  demand and activity listings keep their ETags between reconciles. Floor
-  decisions, poll intervals and retries are unchanged.
+  demand and activity listings keep their ETags between reconciles. Poll
+  intervals and retries are unchanged.
 
 ### Fixed
+- A failed predictor or activity read no longer lowers the floor, including one
+  that fails for a single run. The floor can still rise, and `floor.max` and the
+  backend maximum still apply. `PredictorAvailable` or `ActivityAvailable` shows
+  the failure. A read that keeps failing holds the floor up. A workflow file
+  that is missing or can't be parsed does not.
 - Cached GitHub responses are no longer shared between policies that use
   different tokens.
 - The predictor's listing cache no longer grows without limit.

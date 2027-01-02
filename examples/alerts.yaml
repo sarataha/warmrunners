@@ -33,7 +33,7 @@ spec:
           labels: { severity: critical }
           annotations:
             summary: "GitHub API quota exhausted on {{ $labels.source }}"
-            description: "Floor is frozen at last value until the quota window resets at `warmrunners_github_rate_limit_reset_seconds`."
+            description: "The floor does not drop until the quota window resets at `warmrunners_github_rate_limit_reset_seconds`."
 
         - alert: WarmrunnersDryRunSkipping
           expr: sum by (policy) (rate(warmrunners_dry_run_skipped_patches_total[15m])) > 0

@@ -53,6 +53,8 @@ type fakeGitHub struct {
 	calls   []ghCall
 	started time.Time
 	fail    bool
+	// exhausted refuses every request that uses quota. A 304 uses none.
+	exhausted bool
 }
 
 type ghCall struct {
@@ -75,6 +77,8 @@ func (g *fakeGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 		rec.Header().Set("ETag", etag)
 		if inm == etag {
 			rec.WriteHeader(http.StatusNotModified)
+		} else if g.exhausted {
+			rec.WriteHeader(http.StatusForbidden)
 		} else {
 			_, _ = rec.WriteString(body)
 		}
@@ -319,5 +323,23 @@ func TestReconcile_FailedGitHubReadKeepsFloorWithWarmCache(t *testing.T) {
 		if len(calls) != 6 {
 			t.Errorf("%d calls, want 6\n%s", len(calls), describe(calls))
 		}
+	})
+}
+
+// Demand can succeed on 304s alone, so it no longer fails together with the
+// other reads when the quota runs out. Their failure has to hold the floor.
+func TestReconcile_ExhaustedQuotaKeepsFloorWithWarmCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newCallsHarness(t, map[string]string{"p": "tok"})
+		h.reconcile("p")
+		h.gh.exhausted = true
+		time.Sleep(6 * time.Minute) // the activity query has moved on, so it is charged
+
+		_, st := h.reconcile("p")
+		if got := h.minRunners(); got != 6 || st.AppliedFloor != 6 {
+			t.Errorf("minRunners=%d applied=%d, want 6 and 6", got, st.AppliedFloor)
+		}
+		checkCondition(t, st, "DemandSourceAvailable", metav1.ConditionTrue)
+		checkCondition(t, st, "ActivityAvailable", metav1.ConditionFalse)
 	})
 }

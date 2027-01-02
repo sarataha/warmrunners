@@ -4,7 +4,6 @@ package predictor
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -114,11 +113,11 @@ type runRef = ghapi.WorkflowRun
 // Predict implements the Predictor interface.
 //
 // Listing failures (runs or jobs HTTP error) surface as (Prediction{}, err)
-// so the reconciler can mark PredictorAvailable=False. Per-run failures
-// (YAML fetch 404, parse error, single jobs-listing error after we've
-// already gathered the run set) drop only that run; the call still returns
-// a non-nil Prediction. Reusable-workflow load failures collapse only that
-// sub-tree; siblings still contribute.
+// so the reconciler can mark PredictorAvailable=False. A failed read for one
+// run (see ghapi.ReadFailed) drops that run, or only the sub-tree of a reusable
+// workflow. The others still count, and the result comes with an error because
+// it may be too low. A workflow that is missing or can't be parsed contributes
+// nothing and is not an error, so that it can't hold the floor up forever.
 func (g *WorkflowNeedsGraph) Predict(ctx context.Context, owner, repo, token string) (Prediction, error) {
 	out := Prediction{PerLabelSet: make(map[string]int)}
 
@@ -130,10 +129,11 @@ func (g *WorkflowNeedsGraph) Predict(ctx context.Context, owner, repo, token str
 		return out, nil
 	}
 
+	var failed ghapi.RunErrors
 	for _, run := range runs {
-		g.contributeRun(ctx, owner, repo, run, token, out.PerLabelSet)
+		failed.Add(run.ID, g.contributeRun(ctx, owner, repo, run, token, out.PerLabelSet))
 	}
-	return out, nil
+	return out, failed.Err()
 }
 
 // listActiveRuns issues one listing per active-status filter and unions the
@@ -164,36 +164,33 @@ func (g *WorkflowNeedsGraph) listActiveRuns(ctx context.Context, owner, repo, to
 }
 
 // contributeRun walks one run's needs: graph and adds its contributions to
-// dst. Per-run failures (jobs listing, YAML fetch, parse) are absorbed:
-// this run contributes nothing, the rest of the poll continues.
-func (g *WorkflowNeedsGraph) contributeRun(ctx context.Context, owner, repo string, run runRef, token string, dst map[string]int) {
+// dst. It returns the error of a read that did not succeed. A parse error is
+// not returned.
+func (g *WorkflowNeedsGraph) contributeRun(ctx context.Context, owner, repo string, run runRef, token string, dst map[string]int) error {
 	materialized, err := g.listJobs(ctx, owner, repo, run.ID, token)
 	if err != nil {
-		// Per-run drop: do not surface to caller, do not poison sibling runs.
-		return
+		return fmt.Errorf("list jobs: %w", err)
 	}
 
 	body, err := g.fetcher.Fetch(ctx, owner, repo, run.Path, run.HeadSHA, token)
 	if err != nil {
 		g.emitYAMLFetch("error")
-		// 404 / network error: drop this run. The caller already returns a
-		// non-nil Prediction.
-		_ = errors.Is(err, ErrNotFound) // documented contract; no special action beyond drop
-		return
+		return err
 	}
 	g.emitYAMLFetch("fetched")
 
 	wf, err := workflow.Parse(body)
 	if err != nil {
-		return
+		return nil
 	}
 
 	visited := make(map[string]struct{})
-	g.walkWorkflow(ctx, owner, repo, run.HeadSHA, token, wf, materialized, visited, 0, dst)
+	return g.walkWorkflow(ctx, owner, repo, run.HeadSHA, token, wf, materialized, visited, 0, dst)
 }
 
 // walkWorkflow walks one parsed workflow's jobs and folds contributions
-// into dst. depth is the current reusable-workflow recursion depth; visited
+// into dst. It walks every job and returns the first failed read of a reusable
+// workflow. depth is the current reusable-workflow recursion depth; visited
 // is the set of (owner/repo/path@sha) keys already on the call stack for
 // cycle detection.
 //
@@ -211,7 +208,8 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 	visited map[string]struct{},
 	depth int,
 	dst map[string]int,
-) {
+) error {
+	var failed error
 	for _, job := range wf.Jobs {
 		// Materialized jobs are already owned by the reactive layer.
 		if _, ok := materialized[job.ID]; ok {
@@ -231,7 +229,10 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 			continue
 		}
 		if job.UsesLocal != "" {
-			g.recurseLocal(ctx, owner, repo, headSHA, token, job.UsesLocal, materialized, visited, depth, dst)
+			err := g.recurseLocal(ctx, owner, repo, headSHA, token, job.UsesLocal, materialized, visited, depth, dst)
+			if failed == nil && ghapi.ReadFailed(err) {
+				failed = err
+			}
 			continue
 		}
 
@@ -266,11 +267,12 @@ func (g *WorkflowNeedsGraph) walkWorkflow(
 		key := LabelSetKey(labels)
 		dst[key] += count
 	}
+	return failed
 }
 
 // recurseLocal loads a local reusable workflow at headSHA and walks it as
 // if its jobs were the calling job's expansion. Bounded by maxReusableDepth
-// with cycle detection on (owner/repo/path@sha).
+// with cycle detection on (owner/repo/path@sha). Errors are as in contributeRun.
 func (g *WorkflowNeedsGraph) recurseLocal(
 	ctx context.Context,
 	owner, repo, headSHA, token, usesPath string,
@@ -278,10 +280,10 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 	visited map[string]struct{},
 	depth int,
 	dst map[string]int,
-) {
+) error {
 	if depth+1 > maxReusableDepth {
 		g.emitDynamicSkipped("depth_exceeded")
-		return
+		return nil
 	}
 	// Normalize a "./" prefix off the local uses: path so the cache key is
 	// the same shape the contents API expects.
@@ -289,7 +291,7 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 	visitKey := owner + "/" + repo + "/" + path + "@" + headSHA
 	if _, cycle := visited[visitKey]; cycle {
 		g.emitDynamicSkipped("cycle")
-		return
+		return nil
 	}
 	visited[visitKey] = struct{}{}
 	defer delete(visited, visitKey)
@@ -299,13 +301,13 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 		g.emitYAMLFetch("error")
 		// Reusable-workflow load failure: this sub-tree contributes nothing;
 		// siblings continue (handled by the caller's loop).
-		return
+		return err
 	}
 	g.emitYAMLFetch("fetched")
 
 	wf, err := workflow.Parse(body)
 	if err != nil {
-		return
+		return nil
 	}
 	// A reusable workflow's jobs are not represented in the calling run's
 	// jobs listing — they execute as their own jobs at runtime. Pass the
@@ -313,7 +315,7 @@ func (g *WorkflowNeedsGraph) recurseLocal(
 	// share a name with a top-level materialized job is still skipped; in
 	// practice the materialized set is per-run and the reusable's jobs
 	// haven't appeared, so all interior jobs walk normally.
-	g.walkWorkflow(ctx, owner, repo, headSHA, token, wf, materialized, visited, depth+1, dst)
+	return g.walkWorkflow(ctx, owner, repo, headSHA, token, wf, materialized, visited, depth+1, dst)
 }
 
 // listJobs returns the set of currently-materialized job NAMES for one run.
@@ -386,7 +388,7 @@ func cachedGet[T any](ctx context.Context, g *WorkflowNeedsGraph, u, token strin
 		}
 		out = cached
 	default:
-		return out, fmt.Errorf("GET %s: %s", u, resp.Status)
+		return out, &ghapi.StatusError{Code: resp.StatusCode, Message: fmt.Sprintf("GET %s: %s", u, resp.Status)}
 	}
 	ghapi.SetPassValue(ctx, token, u, out)
 	return out, nil

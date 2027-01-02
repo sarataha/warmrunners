@@ -396,26 +396,29 @@ func TestPredict_YAMLNotFoundDropsRun(t *testing.T) {
 	}
 }
 
-// Scenario 9: jobs endpoint network error → per-run drop (not fatal), so
-// Predict returns a non-nil Prediction. Listing failure is the only fatal
-// case; that's covered separately by TestPredict_RunsListingErrorFatal.
-func TestPredict_JobsEndpointErrorDropsRun(t *testing.T) {
+// Scenario 9: jobs endpoint error → the run is dropped, the other run still
+// counts, and the error says that the count may be too low.
+func TestPredict_JobsEndpointErrorKeepsOtherRuns(t *testing.T) {
 	fs := newFakeServer(t)
 	fs.servePerStatusRuns(t, []runRef{
 		{ID: 1, Path: ".github/workflows/two_stage.yml", HeadSHA: "sha"},
+		{ID: 2, Path: ".github/workflows/two_stage.yml", HeadSHA: "sha"},
 	})
 	fs.handle("/repos/o/r/actions/runs/1/jobs", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
+	})
+	fs.handle("/repos/o/r/actions/runs/2/jobs", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(jobsListJSON("stage1")))
 	})
 	fs.serveYAML(".github/workflows/two_stage.yml", loadTestdata(t, "two_stage.yml"))
 
 	g := newGraph(t, fs, 0)
 	pred, err := g.Predict(context.Background(), "o", "r", "")
-	if err != nil {
-		t.Fatalf("Predict: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "run 1") {
+		t.Fatalf("Predict error = %v, want one that names run 1", err)
 	}
-	if len(pred.PerLabelSet) != 0 {
-		t.Fatalf("want empty map after per-run drop, got %v", pred.PerLabelSet)
+	if got := pred.PerLabelSet[LabelSetKey([]string{"self-hosted", "gpu"})]; got != 1 {
+		t.Fatalf("surviving run counted %d, want 1; map=%v", got, pred.PerLabelSet)
 	}
 }
 

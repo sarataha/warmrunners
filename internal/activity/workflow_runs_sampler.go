@@ -166,7 +166,9 @@ type runsListResponse struct {
 //   - Listing-level HTTP / decode error → (Sample{}, err). Hooks not called.
 //     The reconciler surfaces this as ActivityAvailable=False.
 //   - Per-run YAML fetch error → drop that run only, fire OnYAMLFetch("error"),
-//     other runs still contribute. The call still returns nil error.
+//     other runs still contribute. If the read failed (see ghapi.ReadFailed)
+//     the Sample comes with an error, because it may be too low. A missing
+//     file is not an error, so that it can't hold the floor up forever.
 //   - Per-run parse error → drop that run only, no hook (the underlying YAML
 //     either parses or it doesn't; further granularity would be noise).
 func (s *WorkflowRunsSampler) Sample(
@@ -182,6 +184,7 @@ func (s *WorkflowRunsSampler) Sample(
 		return Sample{}, err
 	}
 
+	var failed ghapi.RunErrors
 	scanned := 0
 	for _, run := range runs {
 		if scanned >= s.runsCap {
@@ -200,10 +203,10 @@ func (s *WorkflowRunsSampler) Sample(
 			continue
 		}
 
-		s.contributeRun(ctx, owner, repo, token, run, out.PerLabelSet)
+		failed.Add(run.ID, s.contributeRun(ctx, owner, repo, token, run, out.PerLabelSet))
 		scanned++
 	}
-	return out, nil
+	return out, failed.Err()
 }
 
 // fetchRunsList issues the single workflow_runs query with the
@@ -283,24 +286,23 @@ func runsAfter(runs []workflowRun, since time.Time) []workflowRun {
 }
 
 // contributeRun fetches the run's YAML, parses it, and folds each surviving
-// job's fanout into dst. A YAML fetch error drops only this run; siblings
-// still contribute.
+// job's fanout into dst. It returns a YAML fetch error, but not a parse error.
 func (s *WorkflowRunsSampler) contributeRun(
 	ctx context.Context,
 	owner, repo, token string,
 	run workflowRun,
 	dst map[string]int,
-) {
+) error {
 	body, err := s.fetcher.Fetch(ctx, owner, repo, run.Path, run.HeadSHA, token)
 	if err != nil {
 		s.emitYAMLFetch("error")
-		return
+		return err
 	}
 	s.emitYAMLFetch("fetched")
 
 	wf, err := workflow.Parse(body)
 	if err != nil {
-		return
+		return nil
 	}
 
 	for _, job := range wf.Jobs {
@@ -336,6 +338,7 @@ func (s *WorkflowRunsSampler) contributeRun(
 		key := predictor.LabelSetKey(labels)
 		dst[key] += count
 	}
+	return nil
 }
 
 // resolveLabels mirrors the predictor's helper of the same name — duplicated

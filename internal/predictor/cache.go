@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -24,7 +23,7 @@ import (
 // 404. Callers (the Task 5 predictor) use errors.Is to drop a single workflow
 // from a prediction without failing the whole poll — a workflow file removed
 // after the run was queued is normal and recoverable.
-var ErrNotFound = errors.New("workflow not found")
+var ErrNotFound error = &ghapi.StatusError{Code: http.StatusNotFound, Message: "workflow not found"}
 
 const (
 	// fetcherDefaultCapacity caps the in-memory LRU at a modest size. The cache
@@ -237,7 +236,7 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 			resp.StatusCode == http.StatusForbidden:
 			wait, retryable := retryAfterDelay(resp, f.now())
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("workflow fetcher: %s", resp.Status)
+			lastErr = statusError(resp)
 			if !retryable || attempt == maxFetchRetries {
 				break
 			}
@@ -258,7 +257,7 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 
 		case resp.StatusCode >= 500:
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("workflow fetcher: %s", resp.Status)
+			lastErr = statusError(resp)
 			if attempt == maxFetchRetries {
 				break
 			}
@@ -269,13 +268,17 @@ func (f *workflowFetcher) Fetch(ctx context.Context, owner, repo, path, ref, tok
 
 		default:
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("workflow fetcher: %s", resp.Status)
+			return nil, statusError(resp)
 		}
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("workflow fetcher: request to %s failed", u)
 	}
 	return nil, lastErr
+}
+
+func statusError(resp *http.Response) error {
+	return &ghapi.StatusError{Code: resp.StatusCode, Message: "workflow fetcher: " + resp.Status}
 }
 
 // isCommitSHA reports whether ref is a full SHA-1 or SHA-256 object name, as

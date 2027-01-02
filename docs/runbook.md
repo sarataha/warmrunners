@@ -29,9 +29,23 @@ kubectl get secret <auth.secretRef.name> -o jsonpath='{.data.token}' | base64 -d
 - Token missing `actions:read` → reissue with correct scope.
 - Prefix not `ghp_`/`ghs_`/`github_pat_` → file truncated; recreate the Secret.
 
+## `PredictorAvailable=False` or `ActivityAvailable=False`
+
+**Cause:** a GitHub read for that signal failed. The floor can rise but not drop, so a read that keeps failing holds the floor up.
+
+```sh
+kubectl describe wrp <name> | grep -A6 -E "PredictorAvailable|ActivityAvailable"
+kubectl get wrp <name> -o jsonpath='{.status.conditions}' | jq '.[] | select(.status=="False")'
+curl ... /metrics | grep rate_limit
+```
+
+- `403` on a workflow file → token missing `contents:read`; reissue with correct scope.
+- `403` or `429` on everything → quota exhausted, see the next section.
+- To let the floor drop before the read works again → set `spec.predictor.enabled` or `spec.activity.enabled` to `false`, or lower `spec.floor.max`.
+
 ## `warmrunners_github_rate_limit_remaining` near zero
 
-**Cause:** token quota exhausted. `403` cycle starts, floor freezes.
+**Cause:** token quota exhausted. `403` cycle starts, floor stops dropping.
 
 ```sh
 curl ... /metrics | grep rate_limit

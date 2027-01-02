@@ -76,9 +76,11 @@ until `X-RateLimit-Reset`. Workflow file requests honor `Retry-After` only.
 The predictor's and activity sampler's own listings are not retried until the
 next reconcile.
 
-When the quota is exhausted the controller does not patch the backend —
-it holds the last-known floor. This is the same safety rule that applies
-to a `DemandSource` error.
+When the quota is exhausted the floor does not drop. A failed demand read stops
+the controller from changing it at all. If only a predictor or activity read
+fails, the floor can rise but not drop, apart from `floor.max` and the backend
+maximum. A read that keeps failing therefore holds the floor up. See the
+[runbook](runbook.md#predictoravailablefalse-or-activityavailablefalse).
 
 ## Observability
 

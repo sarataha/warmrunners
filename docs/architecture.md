@@ -21,7 +21,8 @@ configuration. The [manager](../cmd/main.go) connects these resources to the
    if it would otherwise lower it again.
 3. Take the maximum of that result, [predicted jobs](design/predictive-scaling.md)
    and [recent activity](design/activity-scaling.md). The signals can describe
-   the same jobs, so adding them would double count demand.
+   the same jobs, so adding them would double count demand. If either read
+   fails, the floor can rise but not drop.
 4. Clamp to `floor.max` and the backend maximum when configured. These caps
    take precedence over cooldown. Write only when the floor changes and
    `dryRun` is false. The [adapters](../internal/adapter/) update ARC

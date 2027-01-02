@@ -307,7 +307,6 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	if predErr != nil {
 		log.FromContext(ctx).Error(predErr, "predictor error", "policy", pol.Name)
 		setCondition(&pol, "PredictorAvailable", false, "PredictError", predErr.Error(), pol.Generation)
-		predictedContrib = 0
 	} else if r.Predictor != nil && (pol.Spec.Predictor == nil || pol.Spec.Predictor.Enabled) {
 		setCondition(&pol, "PredictorAvailable", true, "Available", "", pol.Generation)
 	}
@@ -326,13 +325,19 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 	if actErr != nil {
 		log.FromContext(ctx).Error(actErr, "activity error", "policy", pol.Name)
 		setCondition(&pol, "ActivityAvailable", false, v1alpha1.ActivityConditionReasonSampleError, actErr.Error(), pol.Generation)
-		activityContrib = 0
 	} else if r.Activity != nil && (pol.Spec.Activity == nil || pol.Spec.Activity.Enabled) {
 		setCondition(&pol, "ActivityAvailable", true, v1alpha1.ActivityConditionReasonAvailable, "", pol.Generation)
 	}
 
 	if activityContrib > dec.DesiredFloor {
 		dec.DesiredFloor = activityContrib
+	}
+
+	// A failed predictor or activity read hides demand, so the counts may be too
+	// low. They can still raise the floor, but must not lower it. The caps below
+	// apply regardless.
+	if (predErr != nil || actErr != nil) && dec.DesiredFloor < current {
+		dec.DesiredFloor = current
 	}
 
 	// Re-clamp to floor.max (predicted or activity may have raised above the cap).
@@ -473,7 +478,7 @@ const predictorTopN = 8
 // match the policy's github.labels filter), the top-N label-set entries
 // for status visibility, the full per-label-set map (for the gauge metric),
 // and any predictor error. A nil Predictor or a disabled config yields zero
-// contribution and no error.
+// contribution and no error. Alongside an error the contribution may be too low.
 func (r *WarmRunnerPolicyReconciler) computePredicted(
 	ctx context.Context,
 	pol *v1alpha1.WarmRunnerPolicy,
@@ -495,10 +500,8 @@ func (r *WarmRunnerPolicyReconciler) computePredicted(
 	if terr != nil {
 		return 0, nil, nil, terr
 	}
+	// On an error pred holds what could be read, which may still raise the floor.
 	pred, err := r.Predictor.Predict(ctx, pol.Spec.GitHub.Owner, pol.Spec.GitHub.Repository, token)
-	if err != nil {
-		return 0, nil, nil, err
-	}
 
 	var contrib int32
 	matched := make([]v1alpha1.PredictedLabelSet, 0, len(pred.PerLabelSet))
@@ -525,7 +528,7 @@ func (r *WarmRunnerPolicyReconciler) computePredicted(
 	if len(matched) == 0 {
 		matched = nil
 	}
-	return contrib, matched, pred.PerLabelSet, nil
+	return contrib, matched, pred.PerLabelSet, err
 }
 
 // splitLabelSetKey inverts predictor.LabelSetKey. The key is a sorted,
@@ -574,7 +577,8 @@ const activityWindowDefault = 15 * time.Minute
 // supersets of the policy's github.labels filter), the top-N label-set
 // entries for status visibility, the full per-label-set map (for the gauge
 // metric), and any sampler error. A nil Activity or a disabled config yields
-// zero contribution and no error.
+// zero contribution and no error. Alongside an error the contribution may be too
+// low.
 func (r *WarmRunnerPolicyReconciler) computeActivity(
 	ctx context.Context,
 	pol *v1alpha1.WarmRunnerPolicy,
@@ -620,10 +624,8 @@ func (r *WarmRunnerPolicyReconciler) computeActivity(
 		return 0, nil, nil, terr
 	}
 
+	// On an error sample holds what could be read, which may still raise the floor.
 	sample, err := r.Activity.Sample(ctx, pol.Spec.GitHub.Owner, pol.Spec.GitHub.Repository, token, window, denylist)
-	if err != nil {
-		return 0, nil, nil, err
-	}
 
 	var contrib int32
 	matched := make([]v1alpha1.PredictedLabelSet, 0, len(sample.PerLabelSet))
@@ -653,7 +655,7 @@ func (r *WarmRunnerPolicyReconciler) computeActivity(
 	if len(matched) == 0 {
 		matched = nil
 	}
-	return contrib, matched, sample.PerLabelSet, nil
+	return contrib, matched, sample.PerLabelSet, err
 }
 
 // computeActivityFromFeed reads a Snapshot for the policy's repo and

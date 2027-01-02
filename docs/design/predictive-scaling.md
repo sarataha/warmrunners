@@ -36,8 +36,16 @@ token. See [API usage](../rate-limits.md) for the resulting cost.
 The controller does not currently apply `workflowRefreshInterval` as a
 separate refresh timer.
 
-Failure to list active runs makes the prediction unavailable. A failure
-specific to one run skips that run so the others can still contribute.
+A failed read sets `PredictorAvailable` to False and keeps the floor from
+dropping, because the count may be too low. This covers the run listings, and
+the jobs or workflow file of a single run. The runs that could be read still
+count and can raise the floor. `floor.max` and the backend maximum still apply.
+
+A 401, 403, 429 or 5xx response and a network error are failed reads. A read
+that keeps failing holds the floor up until it succeeds, or until you set
+`spec.predictor.enabled` to `false`. A workflow file that returns 404 or can't
+be parsed counts as no demand, so one broken workflow can't hold the floor up.
+
 Check `PredictorAvailable`, `status.predictedFloor` and
 `status.predictedLabelSets`. The status list shows up to eight label sets.
 All matching sets count toward the floor before that display limit.
