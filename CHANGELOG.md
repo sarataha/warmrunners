@@ -6,6 +6,10 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- E2E specs that read `minRunners` back from a live `AutoscalingRunnerSet`, and a
+  `run-warmrunners` skill for coding agents. `make test-e2e` now needs `GITHUB_TOKEN`.
+
 ## [0.5.1] - 2026-12-20
 
 ### Fixed

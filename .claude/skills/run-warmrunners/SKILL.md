@@ -1,6 +1,6 @@
 ---
 name: run-warmrunners
-description: Runs warmrunners in a throwaway Kubernetes cluster on GitHub Actions and checks that it moves minRunners on a live runner set. Use when asked to run, verify, exercise or try the operator on a cluster, before a release, or when a change affects what the controller, chart, CRDs, RBAC or image do once deployed. Needs the branch pushed.
+description: Runs warmrunners in a throwaway Kubernetes cluster on GitHub Actions and checks that it moves minRunners on a live runner set. Use when asked to run, verify, exercise or try the operator on a cluster, or when a change affects what the controller, chart, CRDs, RBAC or image do once deployed. Needs the branch pushed.
 ---
 
 Unit tests and envtest don't catch wiring bugs. v0.2.0 passed CI while every
@@ -18,7 +18,8 @@ without your change. If there is none, add one before running.
 | Changed | Workflow | What it checks |
 | --- | --- | --- |
 | Schedule, cooldown, caps, dry run, ARC writes, demand errors | `e2e.yml` | `floorSpecs` in `test/e2e/floor_test.go` |
-| Chart, CRDs, RBAC, image, flags | `e2e.yml` and `chart.yml` | Kustomize and Helm installs both start the controller |
+| CRDs, RBAC, image, flags | `e2e.yml` | The same specs, installed with Kustomize |
+| Helm chart | `chart.yml` | The chart installs and the controller starts, not that it can write a floor |
 | Predictor, activity, GARM, webhook, tunnel | None yet | Unit and envtest only |
 
 For the last row, add a spec if a public repo or a CRD is enough to trigger the
@@ -40,10 +41,11 @@ When adding a spec:
 2. Run `"${CLAUDE_SKILL_DIR}/scripts/run.sh"`, or the same with `chart.yml` as its
    argument, in the background: it takes up to ten minutes. It refuses to run if
    GitHub doesn't have your exact commit. It needs `gh`, signed in.
-3. On failure it prints the failing step's log, with the controller log and both
-   objects at the end. Fix the cause. Don't loosen a spec or a timeout to get a pass.
+3. On failure it prints the failed specs and the path of the full log, which has the
+   controller log, the policy and the runner set. Fix the cause. Don't loosen a spec or a timeout to get a pass.
 
 ## Report
 
-Give the run's URL and commit, the specs that cover the change with the values they
-saw, and what was not verified.
+Give the run's URL and commit, the specs that cover the change with the `minRunners`
+values they logged, and what was not verified. This does not replace the release
+exercise in `AGENTS.md`, which uses the live test repository.

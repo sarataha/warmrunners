@@ -35,16 +35,17 @@ fi
 
 status=0
 gh run watch "$id" --exit-status --interval 15 >/dev/null || status=$?
-# The result first, then the specs and steps, without timestamps and colours.
 gh run view "$id" --json url,headSha,conclusion --jq '"\(.conclusion)  \(.headSha[:7])  \(.url)"'
-if [ "$status" -eq 0 ]; then
-  flag=--log
-  keep='^Manager |STEP:|^• |^Ran |^SUCCESS|condition met|successfully rolled out'
-else
-  flag=--log-failed
-  keep=.
-fi
+log=$(mktemp)
 # gh prints an escape character as a literal "^[".
-gh run view "$id" "$flag" | cut -f3- |
-  LC_ALL=C sed -E 's/^[^ ]*Z //; s/\^\[\[[0-9;]*m//g' | LC_ALL=C grep -E "$keep" | tail -n 400
+gh run view "$id" --log | cut -f3- |
+  LC_ALL=C sed -E 's/^[^ ]*Z //; s/\^\[\[[0-9;]*m//g' >"$log" || true
+if [ "$status" -eq 0 ]; then
+  grep -E '^Manager |STEP:|^• |^Ran |^SUCCESS|condition met|successfully rolled out' "$log" || true
+else
+  # A failure also logs the objects, the controller log and every metric, which
+  # is too much to print.
+  grep -E '\[(FAILED|FAIL|TIMEDOUT|PANICKED)\]|^Ran |^FAIL!|##\[error\]' "$log" || echo "No failed spec in the log."
+  echo "Full log: $log"
+fi
 exit "$status"

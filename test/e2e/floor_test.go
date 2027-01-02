@@ -41,6 +41,7 @@ const (
 		"gha-runner-scale-set-0.15.1/charts/gha-runner-scale-set-controller/crds/" +
 		"actions.github.com_autoscalingrunnersets.yaml"
 
+	runnerSetCRD    = "crd/autoscalingrunnersets.actions.github.com"
 	floorNamespace  = "warm-floor-e2e"
 	floorPolicy     = "warmrunnerpolicy/floor"
 	floorRunnerSet  = "autoscalingrunnerset/runners"
@@ -89,16 +90,23 @@ spec:
 // a live runner set. Each spec continues from the floor the previous one left.
 func floorSpecs() {
 	var specBefore map[string]any
+	var installedCRD bool
 
 	BeforeAll(func() {
 		Expect(os.Getenv("GITHUB_TOKEN")).NotTo(BeEmpty(),
 			"GITHUB_TOKEN must be able to read Actions runs: the controller polls the real GitHub API")
 
-		By("installing ARC's AutoscalingRunnerSet CRD")
-		// Server-side, because the CRD is too large for the last-applied annotation.
-		kubectl("apply", "--server-side", "-f", runnerSetCRDURL)
-		kubectl("wait", "--for=condition=Established", "--timeout=60s",
-			"crd/autoscalingrunnersets.actions.github.com")
+		// Deleting a CRD deletes every object of its kind, so leave one alone that
+		// was here before us.
+		found, err := utils.Run(exec.Command("kubectl", "get", runnerSetCRD, "--ignore-not-found", "-o", "name"))
+		Expect(err).NotTo(HaveOccurred())
+		if found == "" {
+			By("installing ARC's AutoscalingRunnerSet CRD")
+			installedCRD = true
+			// Server-side, because the CRD is too large for the last-applied annotation.
+			kubectl("apply", "--server-side", "-f", runnerSetCRDURL)
+			kubectl("wait", "--for=condition=Established", "--timeout=60s", runnerSetCRD)
+		}
 
 		By("creating a runner set and a policy that targets it")
 		kubectl("create", "namespace", floorNamespace)
@@ -110,7 +118,9 @@ func floorSpecs() {
 	AfterAll(func() {
 		// Before the controller's CRDs go, so nothing is left to reconcile.
 		_, _ = utils.Run(exec.Command("kubectl", "delete", "namespace", floorNamespace, "--ignore-not-found"))
-		_, _ = utils.Run(exec.Command("kubectl", "delete", "-f", runnerSetCRDURL, "--ignore-not-found"))
+		if installedCRD {
+			_, _ = utils.Run(exec.Command("kubectl", "delete", runnerSetCRD, "--ignore-not-found"))
+		}
 	})
 
 	AfterEach(func() {
@@ -122,30 +132,32 @@ func floorSpecs() {
 	})
 
 	It("raises minRunners to the scheduled base", func() {
-		Eventually(liveFloor).Should(BeEquivalentTo(3))
+		expectFloor(3)
 		Eventually(policyStatus("appliedFloor")).Should(Equal("3"))
 	})
 
 	It("stops at the runner set's own maximum", func() {
 		setBase(8)
-		Eventually(liveFloor).Should(BeEquivalentTo(5))
+		expectFloor(5)
 	})
 
 	It("writes nothing during a dry run", func() {
 		patchPolicy(`{"spec":{"dryRun":true}}`)
 		setBase(1)
 		Eventually(policyStatus("desiredFloor")).Should(Equal("1"))
-		Consistently(liveFloor, 15*time.Second, time.Second).Should(BeEquivalentTo(5))
+		expectFloorHeld(5, 15*time.Second)
 		Expect(policyStatus("appliedFloor")()).To(Equal("5"))
 	})
 
 	It("lowers the floor, then holds the next decrease for the cooldown", func() {
 		patchPolicy(`{"spec":{"dryRun":false}}`)
-		Eventually(liveFloor).Should(BeEquivalentTo(1))
+		expectFloor(1)
+		// The cooldown starts once the controller has saved the decrease.
+		Eventually(policyStatus("appliedFloor")).Should(Equal("1"))
 
 		setBase(0)
-		Consistently(liveFloor, floorCooldown/3, time.Second).Should(BeEquivalentTo(1))
-		Eventually(liveFloor).Should(BeEquivalentTo(0))
+		expectFloorHeld(1, floorCooldown/3)
+		expectFloor(0)
 	})
 
 	It("holds the floor while GitHub can't be read", func() {
@@ -155,10 +167,10 @@ func floorSpecs() {
 
 		setBase(4)
 		Eventually(policyStatus("desiredFloor")).Should(Equal("4"))
-		Consistently(liveFloor, 15*time.Second, time.Second).Should(BeEquivalentTo(0))
+		expectFloorHeld(0, 15*time.Second)
 
 		applyToken(os.Getenv("GITHUB_TOKEN"))
-		Eventually(liveFloor).Should(BeEquivalentTo(4))
+		expectFloor(4)
 	})
 
 	It("changes no other field on the runner set", func() {
@@ -224,6 +236,20 @@ func runnerSetSpec(g Gomega) map[string]any {
 // status, which is only the controller's own account of what it did.
 func liveFloor(g Gomega) any {
 	return runnerSetSpec(g)[minRunnersField]
+}
+
+// expectFloor waits for minRunners to reach want, and logs that it did.
+func expectFloor(want int) {
+	GinkgoHelper()
+	Eventually(liveFloor).Should(BeEquivalentTo(want))
+	By(fmt.Sprintf("minRunners reached %d", want))
+}
+
+// expectFloorHeld checks that minRunners stays at want, and logs that it did.
+func expectFloorHeld(want int, d time.Duration) {
+	GinkgoHelper()
+	Consistently(liveFloor, d, time.Second).Should(BeEquivalentTo(want))
+	By(fmt.Sprintf("minRunners stayed at %d for %s", want, d))
 }
 
 // policyStatus returns a poller for one status field. Kubernetes omits zero
