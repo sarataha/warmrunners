@@ -240,8 +240,8 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, nil // invalid target; admission should catch this
 	}
 
-	// The demand poller and predictor read some of the same listings. Share
-	// them within this reconcile only.
+	// The demand poller and predictor read the same job listings. Share them
+	// within this reconcile only.
 	ctx = ghapi.WithPass(ctx)
 
 	src, srcErr := r.demandSource(ctx, &pol)
@@ -309,6 +309,9 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		setCondition(&pol, "PredictorAvailable", false, "PredictError", predErr.Error(), pol.Generation)
 	} else if r.Predictor != nil && (pol.Spec.Predictor == nil || pol.Spec.Predictor.Enabled) {
 		setCondition(&pol, "PredictorAvailable", true, "Available", "", pol.Generation)
+	} else {
+		// A failure from before the signal was turned off no longer applies.
+		meta.RemoveStatusCondition(&pol.Status.Conditions, "PredictorAvailable")
 	}
 
 	if predictedContrib > dec.DesiredFloor {
@@ -327,6 +330,8 @@ func (r *WarmRunnerPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		setCondition(&pol, "ActivityAvailable", false, v1alpha1.ActivityConditionReasonSampleError, actErr.Error(), pol.Generation)
 	} else if r.Activity != nil && (pol.Spec.Activity == nil || pol.Spec.Activity.Enabled) {
 		setCondition(&pol, "ActivityAvailable", true, v1alpha1.ActivityConditionReasonAvailable, "", pol.Generation)
+	} else {
+		meta.RemoveStatusCondition(&pol.Status.Conditions, "ActivityAvailable")
 	}
 
 	if activityContrib > dec.DesiredFloor {

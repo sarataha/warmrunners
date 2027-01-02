@@ -26,7 +26,7 @@ kubectl get secret <auth.secretRef.name> -o jsonpath='{.data.token}' | base64 -d
 ```
 
 - Token revoked or rotated → replace Secret, picked up on next poll.
-- Token missing `actions:read` → reissue with correct scope.
+- Token missing `actions:read` or `contents:read` → reissue with correct scope.
 - Prefix not `ghp_`/`ghs_`/`github_pat_` → file truncated; recreate the Secret.
 
 ## `PredictorAvailable=False` or `ActivityAvailable=False`

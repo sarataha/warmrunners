@@ -11,8 +11,9 @@ project [README](../README.md).
   - [Actions Runner Controller (ARC)](https://github.com/actions/actions-runner-controller), or
   - [GARM](https://github.com/cloudbase/garm) with the
     [garm-operator](https://github.com/mercedes-benz/garm-operator).
-- A GitHub personal access token or GitHub App with `actions:read` on every
-  repository a `WarmRunnerPolicy` will reference.
+- A GitHub personal access token or GitHub App with `actions:read` and
+  `contents:read` on every repository a `WarmRunnerPolicy` will reference. The
+  predictor and activity signals, which are on by default, read workflow files.
 - `kubectl` 1.28+. The Helm method also needs `helm` 3.14+ (OCI registry support).
 
 ## Methods

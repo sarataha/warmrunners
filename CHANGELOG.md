@@ -11,17 +11,19 @@ All notable changes to this project are documented here. Format follows
   `run-warmrunners` skill for coding agents. `make test-e2e` now needs `GITHUB_TOKEN`.
 
 ### Changed
-- Fewer GitHub API calls per reconcile. The predictor reuses listings that the
-  demand poller has just read, workflow files are fetched once per commit, and
-  demand and activity listings keep their ETags between reconciles. Poll
-  intervals and retries are unchanged.
+- Fewer GitHub API calls per reconcile. The predictor reuses the job listings
+  that the demand poller has just read, workflow files are fetched once per
+  commit, and demand and activity listings keep their ETags between reconciles.
+  Poll intervals and retries are unchanged.
 
 ### Fixed
 - A failed predictor or activity read no longer lowers the floor, including one
   that fails for a single run. The floor can still rise, and `floor.max` and the
   backend maximum still apply. `PredictorAvailable` or `ActivityAvailable` shows
-  the failure. A read that keeps failing holds the floor up. A workflow file
-  that is missing or can't be parsed does not.
+  the failure, and is removed when the signal is turned off. A read that keeps
+  failing holds the floor up. A workflow file that is missing or can't be parsed
+  does not. Check that your token has `contents:read` as well as `actions:read`
+  before upgrading: without it, GitHub can refuse workflow files with a 403.
 - Cached GitHub responses are no longer shared between policies that use
   different tokens.
 - The predictor's listing cache no longer grows without limit.

@@ -226,3 +226,76 @@ func TestReconcile_CapsApplyDuringFailedSignalRead(t *testing.T) {
 		})
 	}
 }
+
+// approvingGitHub has one run that waits for approval and is queued as soon as
+// the demand poller has read the run listings.
+type approvingGitHub struct {
+	partialGitHub
+	approved bool
+}
+
+func (g *approvingGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
+	status := req.URL.Query().Get("status")
+	switch {
+	case status == "waiting" && !g.approved, status == "queued" && g.approved:
+		u := *req.URL
+		u.RawQuery = "status=pending" // the listing that partialGitHub fills
+		req = req.Clone(req.Context())
+		req.URL = &u
+	case status == "pending":
+		return &http.Response{
+			StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{},
+			Body: io.NopCloser(strings.NewReader(`{"workflow_runs":[]}`)), Request: req,
+		}, nil
+	}
+	resp, err := g.partialGitHub.RoundTrip(req)
+	if status == "in_progress" {
+		g.approved = true
+	}
+	return resp, err
+}
+
+// The predictor must not combine an old queued listing with a new waiting one,
+// or a run that moves between them is in neither.
+func TestReconcile_PredictorSeesRunQueuedDuringReconcile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newPartialHarness(t, 9, "", 0)
+		http.DefaultTransport = &approvingGitHub{}
+		_, st := h.reconcile("p")
+		if st.PredictedFloor != 5 || h.minRunners() != 5 {
+			t.Errorf("predicted=%d minRunners=%d, want 5 and 5", st.PredictedFloor, h.minRunners())
+		}
+	})
+}
+
+// Turning a failing signal off releases the floor, and must clear its condition.
+func TestReconcile_DisablingFailedSignalReleasesFloor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, _ := newPartialHarness(t, 9, "contents/", http.StatusForbidden)
+		_, st := h.reconcile("p")
+		if h.minRunners() != 9 {
+			t.Fatalf("minRunners = %d, want 9 held", h.minRunners())
+		}
+		checkCondition(t, st, "PredictorAvailable", metav1.ConditionFalse)
+		checkCondition(t, st, "ActivityAvailable", metav1.ConditionFalse)
+
+		var pol v1alpha1.WarmRunnerPolicy
+		if err := h.cl.Get(context.Background(), types.NamespacedName{Name: "p", Namespace: "default"}, &pol); err != nil {
+			t.Fatal(err)
+		}
+		pol.Spec.Predictor = &v1alpha1.PredictorConfig{Enabled: false}
+		pol.Spec.Activity = &v1alpha1.ActivityConfig{Enabled: false}
+		if err := h.cl.Update(context.Background(), &pol); err != nil {
+			t.Fatal(err)
+		}
+		_, st = h.reconcile("p")
+		if h.minRunners() != 0 {
+			t.Errorf("minRunners = %d, want 0 once the signals are off", h.minRunners())
+		}
+		for _, name := range []string{"PredictorAvailable", "ActivityAvailable"} {
+			if c := findCondition(st.Conditions, name); c != nil {
+				t.Errorf("%s = %+v, want it removed", name, c)
+			}
+		}
+	})
+}
