@@ -81,8 +81,15 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 			$(KIND) create cluster --name $(KIND_CLUSTER) ;; \
 	esac
 
+.PHONY: check-e2e-token
+check-e2e-token:
+	@[ -n "$$GITHUB_TOKEN" ] || { \
+		echo "Set GITHUB_TOKEN to a token that can read Actions runs: the controller polls the real GitHub API."; \
+		exit 1; \
+	}
+
 .PHONY: test-e2e
-test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
+test-e2e: check-e2e-token setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind, and GITHUB_TOKEN.
 	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) go test -tags=e2e ./test/e2e/ -v -ginkgo.v
 	$(MAKE) cleanup-test-e2e
 
